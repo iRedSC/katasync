@@ -147,6 +147,53 @@ export async function setContacts(
 			.values(contacts.map((c, position) => ({ ...c, supplierId, position })));
 }
 
+// Makes these addresses a supplier's contacts, in this order, after an
+// email went to them; an address it already had keeps its name. Returns the
+// contacts it had, for undo.
+export async function contactsFromRecipients(
+	db: Db,
+	supplierId: number,
+	emails: readonly string[],
+) {
+	const [found] = await db
+		.select({ id: suppliers.id })
+		.from(suppliers)
+		.where(eq(suppliers.id, supplierId))
+		.for("update");
+	if (!found) throw new PurchaseOrderError("No such supplier");
+	const had = await db
+		.select({ name: supplierContacts.name, email: supplierContacts.email })
+		.from(supplierContacts)
+		.where(eq(supplierContacts.supplierId, supplierId))
+		.orderBy(supplierContacts.position);
+	const nameOf = (email: string) =>
+		had.find((c) => c.email.toLowerCase() === email.toLowerCase())?.name ??
+		null;
+	await setContacts(
+		db,
+		supplierId,
+		cleanContacts(emails.map((email) => ({ name: nameOf(email), email }))),
+	);
+	return had;
+}
+
+// Puts back the contacts contactsFromRecipients returned.
+export async function restoreContacts(
+	db: Db,
+	supplierId: number,
+	contacts: readonly SupplierContact[],
+) {
+	await db.transaction(async (tx) => {
+		const [found] = await tx
+			.select({ id: suppliers.id })
+			.from(suppliers)
+			.where(eq(suppliers.id, supplierId))
+			.for("update");
+		if (!found) throw new PurchaseOrderError("No such supplier");
+		await setContacts(tx, supplierId, cleanContacts(contacts));
+	});
+}
+
 // Adds one contact after the others, for sending a PO from its own page
 // without opening the whole supplier form.
 export async function addContact(

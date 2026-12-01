@@ -2,6 +2,7 @@ import { Mail } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import {
+	announceSent,
 	EmailComposer,
 	type EmailEdit,
 	type EmailPreview,
@@ -89,13 +90,20 @@ export function DamageReportDialog({
 		const r = await optimism.change({
 			send: () =>
 				sendPurchaseDamageReport({
-					data: { purchaseOrderId: d.order.id, remedies: chosen(), ...email },
+					data: {
+						purchaseOrderId: d.order.id,
+						remedies: chosen(),
+						...email,
+						to: [...email.to],
+					},
 				}),
 		});
 		setSending(false);
 		if (!r) return;
-		toast.success(
+		announceSent(
 			`Damage report emailed to ${recipientLabel(r.value.sentTo, d.supplier.contacts)}`,
+			r.value.saved,
+			d.supplier.name,
 		);
 		onClose();
 	}

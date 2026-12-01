@@ -80,6 +80,28 @@ export async function markSent(
 	});
 }
 
+// Emails a PO already on order again, as it was sent, to whoever its
+// supplier's contacts are now: to fix a wrong address, or when they lost it.
+// It stays on order from when it first went, and sentTo becomes who has it
+// now. If delivering fails, nothing changes.
+export async function resend(
+	db: Db,
+	input: {
+		purchaseOrderId: number;
+		deliver: (tx: Db) => Promise<Recipients>;
+	},
+): Promise<Recipients> {
+	return db.transaction(async (tx) => {
+		const po = await lockOrder(tx, input.purchaseOrderId, ["sent"]);
+		const sentTo = await input.deliver(tx);
+		await tx
+			.update(purchaseOrders)
+			.set({ sentTo: [...sentTo] })
+			.where(eq(purchaseOrders.id, po.id));
+		return sentTo;
+	});
+}
+
 // When a PO marked sent outside katasync went out: midday that day, so it's
 // the same day in any US timezone. Not in the future, and not before the PO
 // existed.

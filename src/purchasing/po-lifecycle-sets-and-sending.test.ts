@@ -14,6 +14,7 @@ import {
 	purchaseOrderOfBatch,
 	receive,
 	removeAddedLine,
+	resend,
 	setDraftLine,
 	setPartsOf,
 	skipSetPart,
@@ -27,6 +28,11 @@ import {
 	purchasingBuilders,
 } from "./purchasing.fixtures";
 import { partState } from "./sets";
+import {
+	contactsFromRecipients,
+	restoreContacts,
+	setContacts,
+} from "./suppliers";
 import { setLineTerms } from "./units";
 
 let db: Db;
@@ -429,6 +435,84 @@ describe("a PO from draft to received", () => {
 			"orders@canam.example",
 			"ap@canam.example",
 		]);
+	});
+
+	test("emails one on order again to who has it now, keeping its dates", async () => {
+		const id = await draftFromSuggestions(db, canam, now);
+		await markSent(db, {
+			purchaseOrderId: id,
+			sentTo: ["wrong@canam.example"],
+			now,
+		});
+		const before = await getPo(id);
+		const sentTo = await resend(db, {
+			purchaseOrderId: id,
+			deliver: async () => ["orders@canam.example"] as const,
+		});
+		expect(sentTo).toEqual(["orders@canam.example"]);
+		const after = await getPo(id);
+		expect(after.status).toBe("sent");
+		expect(after.sentTo).toEqual(["orders@canam.example"]);
+		expect(after.sentAt).toEqual(before.sentAt);
+		expect(after.expectedAt).toEqual(before.expectedAt);
+	});
+
+	test("keeps who had it when emailing it again fails", async () => {
+		const id = await draftFromSuggestions(db, canam, now);
+		await markSent(db, {
+			purchaseOrderId: id,
+			sentTo: ["wrong@canam.example"],
+			now,
+		});
+		await expect(
+			resend(db, {
+				purchaseOrderId: id,
+				deliver: async () => {
+					throw new Error("email down");
+				},
+			}),
+		).rejects.toThrow("email down");
+		expect((await getPo(id)).sentTo).toEqual(["wrong@canam.example"]);
+	});
+
+	test("saves who an email went to as the supplier's contacts, undoably", async () => {
+		const contacts = () =>
+			db
+				.select({
+					name: schema.supplierContacts.name,
+					email: schema.supplierContacts.email,
+				})
+				.from(schema.supplierContacts)
+				.where(eq(schema.supplierContacts.supplierId, canam))
+				.orderBy(schema.supplierContacts.position);
+		await setContacts(db, canam, [
+			{ name: "Ann", email: "ann@canam.example" },
+			{ name: null, email: "wrong@canam.example" },
+		]);
+		const was = await contactsFromRecipients(db, canam, [
+			"ANN@canam.example",
+			"orders@canam.example",
+		]);
+		// Ann keeps her name; the wrong address is gone.
+		expect(await contacts()).toEqual([
+			{ name: "Ann", email: "ANN@canam.example" },
+			{ name: null, email: "orders@canam.example" },
+		]);
+		await restoreContacts(db, canam, was);
+		expect(await contacts()).toEqual([
+			{ name: "Ann", email: "ann@canam.example" },
+			{ name: null, email: "wrong@canam.example" },
+		]);
+	});
+
+	test("only emails again what's already on order", async () => {
+		const id = await draftFromSuggestions(db, canam, now);
+		await expect(
+			resend(db, {
+				purchaseOrderId: id,
+				deliver: async () => ["orders@canam.example"] as const,
+			}),
+		).rejects.toThrow(/is draft/);
 	});
 
 	test("knows which PO a receipt's ledger batch belongs to", async () => {

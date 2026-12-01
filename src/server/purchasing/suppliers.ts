@@ -20,6 +20,7 @@ import { DEMAND_DAYS, type LeadTime, leadTimes } from "#/purchasing/forecast";
 import { supplierRows } from "#/purchasing/load";
 import {
 	addContact,
+	restoreContacts,
 	setSupplierTerms as setTerms,
 	updateSupplier as updateSupplierDetails,
 } from "#/purchasing/suppliers";
@@ -89,6 +90,20 @@ export const addSupplierContact = createServerFn({ method: "POST" })
 	)
 	.handler(async ({ data: { id, ...contact } }) =>
 		addContact(getDb(), id, contact),
+	);
+
+// Undoes saving an email's recipients as the supplier's contacts.
+export const restoreSupplierContacts = createServerFn({ method: "POST" })
+	.validator(
+		type({
+			id: "number.integer > 0",
+			contacts: type({ name: "string | null", email: "string" })
+				.array()
+				.atMostLength(MAX_CONTACTS),
+		}),
+	)
+	.handler(async ({ data }) =>
+		restoreContacts(getDb(), data.id, data.contacts),
 	);
 
 // Who sells a product, for its product page: its catalog, every supplier

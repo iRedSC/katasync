@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import {
+	announceSent,
 	EmailComposer,
 	type EmailEdit,
 	type EmailPreview,
@@ -51,13 +52,18 @@ export function SendDialog({
 	async function send(email: EmailEdit) {
 		setSending(true);
 		const r = await optimism.change({
-			send: () => sendPurchaseOrder({ data: { id: purchaseOrderId, email } }),
+			send: () =>
+				sendPurchaseOrder({
+					data: { id: purchaseOrderId, email: { ...email, to: [...email.to] } },
+				}),
 		});
 		setSending(false);
 		if (!r) return;
 		if (r.value.sentTo)
-			toast.success(
+			announceSent(
 				`PO ${purchaseOrderId} emailed to ${recipientLabel(r.value.sentTo, preview?.to)}`,
+				r.value.saved,
+				preview?.supplier ?? "the supplier",
 			);
 		onClose();
 	}

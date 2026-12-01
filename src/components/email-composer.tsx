@@ -1,21 +1,42 @@
 import { Link } from "@tanstack/react-router";
 import { Mail, Paperclip } from "lucide-react";
 import { type ComponentProps, useRef, useState } from "react";
+import { toast } from "sonner";
+import { RecipientInput } from "#/components/recipient-input";
 import { Button } from "#/components/ui/button";
 import { DialogFooter } from "#/components/ui/dialog";
-import { Tip } from "#/components/ui/tooltip";
+import { optimism } from "#/lib/optimism";
+import { offerUndo } from "#/lib/undo";
 import { cn } from "#/lib/utils";
-import type { SupplierContact } from "#/purchasing/contacts";
+import {
+	addressIn,
+	type Recipients,
+	type SupplierContact,
+} from "#/purchasing/contacts";
+import { restoreSupplierContacts } from "#/server/purchasing";
 
 export type EmailPreview = {
-	// Everyone it goes to, all in To.
+	// Who it goes to unless changed here, all in To: the supplier's contacts.
 	to: readonly SupplierContact[];
+	// The supplier, whose contacts the recipients can be saved as.
+	supplier: string;
 	subject: string;
 	text: string;
 	attachments: string[];
 };
 
-export type EmailEdit = { subject: string; text: string };
+export type EmailEdit = {
+	to: Recipients;
+	// Make the recipients the supplier's contacts once it's gone.
+	saveContacts: boolean;
+	subject: string;
+	text: string;
+};
+
+type Draft = { to: readonly SupplierContact[]; subject: string; text: string };
+
+const sameTo = (a: readonly SupplierContact[], b: readonly SupplierContact[]) =>
+	a.length === b.length && a.every((c, n) => c.email === b[n].email);
 
 const field =
 	"w-full rounded-lg border border-input bg-white px-2.5 outline-none focus:border-ring";
@@ -74,36 +95,89 @@ export function EmailComposer({
 	onCancel: () => void;
 	cancelLabel?: string;
 }) {
-	const [subject, setSubject] = useState(preview.subject);
-	const [text, setText] = useState(preview.text);
+	const [draft, setDraft] = useState<Draft>({
+		to: preview.to,
+		subject: preview.subject,
+		text: preview.text,
+	});
+	const { to, subject, text } = draft;
+	// Typed into To and not yet a chip; sending takes it along.
+	const [typed, setTyped] = useState("");
+	const [typedInvalid, setTypedInvalid] = useState(false);
+	// Changed recipients are usually a fix, so they're kept by default; the
+	// toast after sending can undo it.
+	const [saveContacts, setSaveContacts] = useState(true);
 	const emptySubject = !subject.trim();
 	const emptyText = !text.trim();
-	const edited = (e: EmailEdit) =>
-		e.subject !== preview.subject || e.text !== preview.text;
-	const dirty = edited({ subject, text });
-	const change = (next: EmailEdit) => {
-		setSubject(next.subject);
-		setText(next.text);
-		onDirty(edited(next));
+	const edited = (d: Draft) =>
+		!sameTo(d.to, preview.to) ||
+		d.subject !== preview.subject ||
+		d.text !== preview.text;
+	const dirty = edited(draft) || typed.trim() !== "";
+	const change = (next: Partial<Draft>) => {
+		const d = { ...draft, ...next };
+		setDraft(d);
+		onDirty(edited(d));
 	};
+	const pending = typed.trim() ? addressIn(typed) : null;
+	const nobody = to.length === 0 && !typed.trim();
+	const pendingNew =
+		pending !== null &&
+		!to.some((c) => c.email.toLowerCase() === pending.toLowerCase());
+	const changedTo = !nobody && (pendingNew || !sameTo(to, preview.to));
+
+	function send() {
+		if (typed.trim() && !pending) {
+			setTypedInvalid(true);
+			return;
+		}
+		const emails = to.map((c) => c.email);
+		if (
+			pending &&
+			!emails.some((e) => e.toLowerCase() === pending.toLowerCase())
+		)
+			emails.push(pending);
+		const [first, ...rest] = emails;
+		if (first === undefined) return;
+		onSend({
+			to: [first, ...rest],
+			saveContacts: changedTo && saveContacts,
+			subject,
+			text,
+		});
+	}
 	return (
 		<>
 			<div className="flex flex-col gap-3">
-				<div className="flex flex-wrap items-center gap-1.5 text-sm text-muted-foreground">
-					To
-					{preview.to.map((c) => (
-						<Tip key={c.email} content={c.name && c.email}>
-							<span className="rounded-full bg-muted px-2 py-0.5 text-foreground">
-								{c.name ?? c.email}
-							</span>
-						</Tip>
-					))}
-				</div>
+				<RecipientInput
+					value={to}
+					onChange={(next) => change({ to: next })}
+					typed={typed}
+					onType={(t) => {
+						setTyped(t);
+						setTypedInvalid(false);
+						onDirty(edited(draft) || t.trim() !== "");
+					}}
+					known={preview.to}
+					disabled={sending}
+					invalid={typedInvalid}
+				/>
+				{changedTo && (
+					<label className="-mt-1 flex items-center gap-1.5 text-sm text-muted-foreground">
+						<input
+							type="checkbox"
+							checked={saveContacts}
+							disabled={sending}
+							onChange={(e) => setSaveContacts(e.target.checked)}
+						/>
+						Save as {preview.supplier}'s contacts
+					</label>
+				)}
 				<input
 					aria-label="Subject"
 					value={subject}
 					disabled={sending}
-					onChange={(e) => change({ subject: e.target.value, text })}
+					onChange={(e) => change({ subject: e.target.value })}
 					className={cn(
 						field,
 						"h-9 font-medium",
@@ -115,7 +189,7 @@ export function EmailComposer({
 					value={text}
 					disabled={sending}
 					rows={14}
-					onChange={(e) => change({ subject, text: e.target.value })}
+					onChange={(e) => change({ text: e.target.value })}
 					className={cn(
 						field,
 						"resize-y py-2 text-sm leading-relaxed",
@@ -160,8 +234,8 @@ export function EmailComposer({
 					{cancelLabel}
 				</Button>
 				<Button
-					disabled={sending || emptySubject || emptyText}
-					onClick={() => onSend({ subject, text })}
+					disabled={sending || nobody || emptySubject || emptyText}
+					onClick={send}
 				>
 					<Mail />
 					{sending ? "Sending…" : "Send"}
@@ -169,4 +243,29 @@ export function EmailComposer({
 			</DialogFooter>
 		</>
 	);
+}
+
+// Says an email went, with Undo for its recipients saved as the supplier's
+// contacts when they were.
+export function announceSent(
+	message: string,
+	saved: { supplierId: number; was: SupplierContact[] } | null,
+	supplier: string,
+) {
+	if (!saved) {
+		toast.success(message);
+		return;
+	}
+	offerUndo(`${message}, now ${supplier}'s contacts`, {
+		tone: "success",
+		undo: async () => {
+			const r = await optimism.change({
+				send: () =>
+					restoreSupplierContacts({
+						data: { id: saved.supplierId, contacts: saved.was },
+					}),
+			});
+			return r && `${supplier}'s contacts are back as they were`;
+		},
+	});
 }

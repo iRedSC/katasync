@@ -2,11 +2,13 @@ import { PGlite } from "@electric-sql/pglite";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 import { describe, expect, test } from "vitest";
 import {
+	addressIn,
 	cleanContacts,
 	contactProblems,
 	fromSupplier,
 	greetingFor,
 	recipientLabel,
+	recipientsFrom,
 	recipientsOf,
 } from "./contacts";
 
@@ -134,3 +136,24 @@ test("the contacts migration keeps every address and name", async () => {
 	}
 	// Runs every migration on a fresh database.
 }, 60_000);
+
+describe("recipientsFrom", () => {
+	test("takes addresses as typed or copied from a mail app, once each", () => {
+		expect(
+			recipientsFrom([" ann@acme.com ", "Bob <bob@acme.com>", "ANN@acme.com"]),
+		).toEqual(["ann@acme.com", "bob@acme.com"]);
+	});
+
+	test("refuses nobody, and anything that isn't an address", () => {
+		expect(() => recipientsFrom([])).toThrow(/Add someone/);
+		expect(() => recipientsFrom(["ann@acme.com", "bob"])).toThrow(
+			/bob isn't an email address/,
+		);
+		expect(addressIn("Ann <>")).toBeNull();
+	});
+
+	test("stays within what one email reaches", () => {
+		const many = Array.from({ length: 50 }, (_, n) => `p${n}@acme.com`);
+		expect(() => recipientsFrom(many)).toThrow(/49 at most/);
+	});
+});

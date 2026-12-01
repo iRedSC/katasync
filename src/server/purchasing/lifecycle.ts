@@ -1,8 +1,14 @@
 import { createServerFn } from "@tanstack/react-start";
 import { type } from "arktype";
-import { getDb } from "#/db/client";
+import { eq } from "drizzle-orm";
+import { type Db, getDb } from "#/db/client";
+import { purchaseOrders } from "#/db/schema";
 
-import { greetingFor, recipientsOf } from "#/purchasing/contacts";
+import {
+	greetingFor,
+	recipientsFrom,
+	type SupplierContact,
+} from "#/purchasing/contacts";
 import { sendEmail } from "#/purchasing/email";
 import { renderTemplate, templateFor } from "#/purchasing/email-templates";
 import { documentFor, loadOrder } from "#/purchasing/load";
@@ -12,13 +18,18 @@ import {
 	deleteDraft,
 	markSent,
 	orderAgain,
-	PurchaseOrderError,
 	poName,
+	resend,
 	restoreDraft,
 	restoreOrder,
 	sentDay,
 } from "#/purchasing/orders";
+import { contactsFromRecipients } from "#/purchasing/suppliers";
 import { discount } from "./discount-input";
+
+// Recipients saved as a supplier's contacts, and what it had, for undo.
+export type SavedContacts = { supplierId: number; was: SupplierContact[] };
+
 import { id } from "./id-input";
 
 // The PO email as it would go, for staff to read and edit before sending.
@@ -31,6 +42,7 @@ export const previewPurchaseOrderEmail = createServerFn({ method: "GET" })
 		const lines = po.lines.length;
 		return {
 			to: po.supplier.contacts,
+			supplier: po.supplier.name,
 			...renderTemplate<"purchase_order">(template, {
 				greeting: greetingFor(po.supplier.contacts),
 				po: String(data.id),
@@ -43,7 +55,7 @@ export const previewPurchaseOrderEmail = createServerFn({ method: "GET" })
 	});
 
 // Emails the PO to the supplier, worded as previewed and edited, and puts it
-// on order. With `email: false` it's only marked sent, for orders placed by
+// on order. A PO already on order is emailed again instead. With `email: false` it's only marked sent, for orders placed by
 // phone or on the supplier's website, on `sentOn` when it went out before
 // today.
 export const sendPurchaseOrder = createServerFn({ method: "POST" })
@@ -55,7 +67,13 @@ export const sendPurchaseOrder = createServerFn({ method: "POST" })
 			"sentOn?": "string",
 		}).or({
 			id: "number.integer > 0",
-			email: { subject: "/\\S/", text: "/\\S/" },
+			email: {
+				to: "string[]",
+				// Also make them the supplier's contacts, once it's gone.
+				saveContacts: "boolean",
+				subject: "/\\S/",
+				text: "/\\S/",
+			},
 		}),
 	)
 	.handler(async ({ data }) => {
@@ -66,31 +84,41 @@ export const sendPurchaseOrder = createServerFn({ method: "POST" })
 				? await sentDay(db, data.id, data.sentOn)
 				: undefined;
 			await markSent(db, { purchaseOrderId: data.id, sentTo: null, now });
-			return { sentTo: null };
+			return { sentTo: null, saved: null };
 		}
 		const { email } = data;
-		const sentTo = await markSent(db, {
-			purchaseOrderId: data.id,
-			// Built inside the send, with the PO locked, so the PDF matches
-			// exactly what's saved as sent.
-			deliver: async (tx) => {
-				const { po, pdf, filename } = await documentFor(tx, data.id);
-				const to = recipientsOf(po.supplier.contacts);
-				if (!to)
-					throw new PurchaseOrderError(
-						`${po.supplier.name} has no contacts. Add one in Suppliers, or mark it sent.`,
-					);
-				await sendEmail({
-					purchaseOrderId: data.id,
-					to,
-					subject: email.subject,
-					text: email.text,
-					attachments: [{ filename, content: pdf }],
-				});
-				return to;
-			},
-		});
-		return { sentTo };
+		// Built inside the send, with the PO locked, so the PDF matches
+		// exactly what's saved as sent.
+		let saved: SavedContacts | null = null;
+		const deliver = async (tx: Db) => {
+			const { po, pdf, filename } = await documentFor(tx, data.id);
+			// Whoever was chosen in the composer, starting from the contacts.
+			const to = recipientsFrom(email.to);
+			await sendEmail({
+				purchaseOrderId: data.id,
+				to,
+				subject: email.subject,
+				text: email.text,
+				attachments: [{ filename, content: pdf }],
+			});
+			if (email.saveContacts)
+				saved = {
+					supplierId: po.supplier.id,
+					was: await contactsFromRecipients(tx, po.supplier.id, to),
+				};
+			return to;
+		};
+		// One already on order goes again as it was sent, say to a corrected
+		// address; each locks the statuses it takes, so a race only errors.
+		const [row] = await db
+			.select({ status: purchaseOrders.status })
+			.from(purchaseOrders)
+			.where(eq(purchaseOrders.id, data.id));
+		const sentTo =
+			row?.status === "sent"
+				? await resend(db, { purchaseOrderId: data.id, deliver })
+				: await markSent(db, { purchaseOrderId: data.id, deliver });
+		return { sentTo, saved };
 	});
 
 export const closePurchaseOrder = createServerFn({ method: "POST" })
