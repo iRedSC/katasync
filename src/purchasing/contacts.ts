@@ -24,6 +24,33 @@ export function recipientsOf(contacts: readonly SupplierContact[]) {
 	return first === undefined ? null : ([first, ...rest] as Recipients);
 }
 
+// The address in what someone typed or pasted: "ann@acme.com", or
+// "Ann <ann@acme.com>" as mail apps copy it. Null when there isn't one.
+export function addressIn(typed: string) {
+	const email = (typed.match(/<([^>]*)>/)?.[1] ?? typed).trim();
+	return EMAIL.test(email) ? email : null;
+}
+
+// Addresses chosen for one email, checked again on the server since they
+// come from the browser: each an address, none twice, within Resend's limit.
+export function recipientsFrom(addresses: readonly string[]): Recipients {
+	const seen = new Set<string>();
+	const kept: string[] = [];
+	for (const typed of addresses) {
+		const email = addressIn(typed);
+		if (!email) throw new ContactError(`${typed} isn't an email address`);
+		const key = email.toLowerCase();
+		if (seen.has(key)) continue;
+		seen.add(key);
+		kept.push(email);
+	}
+	if (kept.length > MAX_CONTACTS)
+		throw new ContactError(`One email reaches ${MAX_CONTACTS} at most`);
+	const [first, ...rest] = kept;
+	if (first === undefined) throw new ContactError("Add someone to send it to");
+	return [first, ...rest];
+}
+
 type Typed = { name: string | null; email: string };
 
 // What's wrong with each contact as typed, by row, or null. Fully blank rows

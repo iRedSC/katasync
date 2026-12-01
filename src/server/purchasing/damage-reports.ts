@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { type } from "arktype";
 import { getDb } from "#/db/client";
-import { greetingFor, recipientsOf } from "#/purchasing/contacts";
+import { greetingFor, recipientsFrom } from "#/purchasing/contacts";
 import {
 	type DamageReportItem,
 	damagesOf,
@@ -18,8 +18,9 @@ import {
 	type Values,
 } from "#/purchasing/email-templates";
 import { loadOrder } from "#/purchasing/load";
-import { PurchaseOrderError } from "#/purchasing/orders";
+import { contactsFromRecipients } from "#/purchasing/suppliers";
 import { id } from "./id-input";
+import type { SavedContacts } from "./lifecycle";
 
 // Records items of a line that arrived damaged or were missing, in single
 // items, and takes them off the shelf. Photos go to /api/damage-photos/$id
@@ -132,6 +133,7 @@ export const previewDamageReport = createServerFn({ method: "POST" })
 		const template = await templateFor(db, "damage_report");
 		return {
 			to: po.supplier.contacts,
+			supplier: po.supplier.name,
 			...renderTemplate(template, damageEmailValues(po, items)),
 			attachments: pending.flatMap((d) =>
 				d.photoIds.map((_, n) => `${d.sku}-${n + 1}`),
@@ -147,21 +149,21 @@ export const sendPurchaseDamageReport = createServerFn({ method: "POST" })
 		type({
 			...remediesInput,
 			// As previewed, and edited there.
+			to: "string[]",
+			// Also make them the supplier's contacts, once it's gone.
+			saveContacts: "boolean",
 			subject: "/\\S/",
 			text: "/\\S/",
 		}),
 	)
-	.handler(async ({ data }) =>
-		sendDamageReport(getDb(), {
+	.handler(async ({ data }) => {
+		let saved: SavedContacts | null = null;
+		const report = await sendDamageReport(getDb(), {
 			purchaseOrderId: data.purchaseOrderId,
 			remedies: data.remedies,
 			deliver: async (tx, items) => {
-				const po = await loadOrder(tx, data.purchaseOrderId);
-				const to = recipientsOf(po.supplier.contacts);
-				if (!to)
-					throw new PurchaseOrderError(
-						`${po.supplier.name} has no contacts. Add one in Suppliers.`,
-					);
+				// Whoever was chosen in the composer, starting from the contacts.
+				const to = recipientsFrom(data.to);
 				const names = photoFiles(items);
 				await sendEmail({
 					purchaseOrderId: data.purchaseOrderId,
@@ -172,7 +174,15 @@ export const sendPurchaseDamageReport = createServerFn({ method: "POST" })
 						.flatMap((i) => i.photos)
 						.map((p, n) => ({ filename: names[n].filename, content: p.data })),
 				});
+				if (data.saveContacts) {
+					const { supplier } = await loadOrder(tx, data.purchaseOrderId);
+					saved = {
+						supplierId: supplier.id,
+						was: await contactsFromRecipients(tx, supplier.id, to),
+					};
+				}
 				return to;
 			},
-		}),
-	);
+		});
+		return { ...report, saved };
+	});

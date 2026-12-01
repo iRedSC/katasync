@@ -332,7 +332,9 @@ function PurchaseOrderPage() {
 							</Link>
 						</Button>
 					)}
-					{draft &&
+					{/* Once on order it can go again, as sent, say after fixing a
+					    wrong address. */}
+					{(draft || po.status === "sent") &&
 						(d.supplier.contacts.length === 0 ? (
 							<AddEmail
 								supplier={d.supplier}
@@ -350,17 +352,20 @@ function PurchaseOrderPage() {
 							<Tip
 								content={
 									d.emailConfigured
-										? `Email the PDF to ${d.supplier.contacts.map((c) => c.email).join(", ")}`
-										: "Email isn't set up here (RESEND_API_KEY and PO_EMAIL_FROM). Download the PDF, order another way, and mark it sent."
+										? `Email the PDF${draft ? "" : " as sent"} to ${d.supplier.contacts.map((c) => c.email).join(", ")}`
+										: draft
+											? "Email isn't set up here (RESEND_API_KEY and PO_EMAIL_FROM). Download the PDF, order another way, and mark it sent."
+											: "Email isn't set up here (RESEND_API_KEY and PO_EMAIL_FROM)"
 								}
 							>
 								<Button
 									size="sm"
+									variant={draft ? "default" : "outline"}
 									disabled={busy || d.lines.length === 0 || !d.emailConfigured}
 									onClick={() => setComposing(true)}
 								>
 									<Mail />
-									Send to supplier
+									{draft ? "Send to supplier" : "Send again"}
 								</Button>
 							</Tip>
 						))}

@@ -135,6 +135,7 @@ export {
 	addSupplierContact,
 	getProductSupplier,
 	listSuppliers,
+	restoreSupplierContacts,
 	type SupplierRow,
 	setBulkPrices,
 	setSupplierTerms,
