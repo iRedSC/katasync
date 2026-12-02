@@ -14,11 +14,12 @@ import { stockLocations } from "./stores";
 
 // Reads one listing from its channel now, instead of waiting for the next
 // listings pass, and records it through the same path a pass does
-// (syncListings, then matching), so the same rules apply: a new SKU loses
-// its product and is matched again, a photo fills a product without one.
-// Replace deletes the listing here first and imports it fresh, keeping its
-// product unless its SKU changed. Past orders name listings by store and
-// external ID, not by row, so they stay linked either way.
+// (syncListings, then matching), so the same rules apply: a matched
+// listing's new SKU keeps its product and waits for a decision, a photo
+// fills a product without one. Replace deletes the listing here first and
+// imports it fresh, keeping its product and any SKU change waiting, by the
+// same rules. Past orders name listings by store and external ID, not by
+// row, so they stay linked either way.
 
 export type ListingField =
 	| "title"
@@ -130,25 +131,38 @@ export async function resyncListing(
 		await settleSentSkuChanges(db, l, fresh.listing.externalSku);
 
 		let now = l.id;
-		if (replace) {
-			const sameSku =
-				(l.externalSku?.trim() || null) ===
-				(fresh.listing.externalSku?.trim() || null);
+		if (replace)
 			now = await db.transaction(async (tx) => {
+				// Read under lock now, not before the channel was asked: a relink
+				// or SKU decision made meanwhile is the one to keep.
+				const [kept] = await tx
+					.select({
+						externalSku: listings.externalSku,
+						productId: listings.productId,
+						skuChangedAt: listings.skuChangedAt,
+						skuChangedFrom: listings.skuChangedFrom,
+					})
+					.from(listings)
+					.where(eq(listings.id, l.id))
+					.for("update");
+				if (!kept)
+					throw new LedgerError(
+						`${l.title} was deleted meanwhile; nothing to replace`,
+					);
 				await tx.delete(listings).where(eq(listings.id, l.id));
+				// The new row starts as the old one stood, SKU and product and any
+				// SKU change waiting, so the sync below takes it to the channel's
+				// SKU by a sync's rules: never unmatched by a new SKU.
+				const { details: _, ...listing } = fresh.listing;
 				const [row] = await tx
 					.insert(listings)
-					.values({
-						...fresh.listing,
-						storeId: l.storeId,
-						productId: sameSku ? l.productId : null,
-					})
+					.values({ ...listing, ...kept, storeId: l.storeId })
 					.returning({ id: listings.id });
 				return row.id;
 			});
-		}
-		// For a replace this writes nothing new, but unmatches it as a pass
-		// would if its product was archived or it can't sell a bundle.
+		// For a replace this takes the new SKU and the channel's details, and
+		// unmatches it as a pass would if its product was archived or it
+		// can't sell a bundle.
 		await syncListings(db, l.storeId, [fresh.listing]);
 		const matched = await matchListings(db);
 		if (fresh.imageUrl)

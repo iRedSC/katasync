@@ -152,8 +152,38 @@ describe("resyncListing", () => {
 		expect(linked).toEqual([{ id: r.listingId }]);
 	});
 
-	test("replace drops the product when the SKU changed, then matches by SKU", async () => {
+	// The H9200 incident: a new SKU must never cost a listing its product,
+	// which would let matching remap it or make a product of it.
+	test("replace keeps the product through a new SKU, waiting for a decision", async () => {
 		const id = await listed({ externalSku: "CAN-H9300" });
+		const r = await resync(id, true);
+		expect(await row(r.listingId)).toMatchObject({
+			productId: h9200,
+			externalSku: "CAN-H9300",
+			skuChangedFrom: "CAN-H9200",
+		});
+		expect((await row(r.listingId)).skuChangedAt).not.toBeNull();
+	});
+
+	test("replace keeps a SKU change already waiting for a decision", async () => {
+		const id = await listed({ externalSku: "CAN-H9300" });
+		await resync(id);
+		const waiting = await row(id);
+		const r = await resync(id, true);
+		expect(await row(r.listingId)).toMatchObject({
+			productId: h9200,
+			skuChangedAt: waiting.skuChangedAt,
+			skuChangedFrom: "CAN-H9200",
+		});
+	});
+
+	test("replace keeps a product chosen while the channel was read", async () => {
+		const id = await listed({ title: "NyCor H9200 Thread Adapter" });
+		const read = fake.remotes.shopify.fetch;
+		fake.remotes.shopify.fetch = async (l) => {
+			await mapListing(db, id, h9300);
+			return read(l);
+		};
 		const r = await resync(id, true);
 		expect((await row(r.listingId)).productId).toBe(h9300);
 	});

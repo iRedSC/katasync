@@ -176,7 +176,7 @@ export function registerListingTools(server: McpServer, db: Db) {
 		"resync_listing",
 		{
 			description:
-				"Reads one listing from its channel now and records it as a sync would (title, SKU, status, Shopify filing, a photo for a product without one; a new SKU loses its product and is matched again), or marks it gone if the channel no longer lists it. Returns outcome (current, updated, gone, replaced) and each field changed. replace deletes it here first and imports it fresh with a new listing_id, keeping its product unless the SKU changed; refused if the channel no longer lists it. Past orders stay linked either way.",
+				"Reads one listing from its channel now and records it as a sync would (title, SKU, status, Shopify filing, a photo for a product without one; a matched listing's new SKU keeps its product and waits in listing_sku_changes for a decision), or marks it gone if the channel no longer lists it. Returns outcome (current, updated, gone, replaced) and each field changed. replace deletes it here first and imports it fresh with a new listing_id, keeping its product and any SKU change waiting, by the same rules; refused if the channel no longer lists it. Past orders stay linked either way.",
 			inputSchema: {
 				listing_id: listingId,
 				replace: z.boolean().default(false),
