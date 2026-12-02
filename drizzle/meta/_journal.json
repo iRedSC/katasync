@@ -1338,6 +1338,13 @@
       "when": 1796228145309,
       "tag": "0190_tiktok_fee_estimates",
       "breakpoints": true
+    },
+    {
+      "idx": 191,
+      "version": "7",
+      "when": 1796240278852,
+      "tag": "0191_price_lists_and_tiers",
+      "breakpoints": true
     }
   ]
 }

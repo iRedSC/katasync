@@ -1908,38 +1908,84 @@ export const shipmentAdjustments = pgTable(
 	],
 );
 
+// What a supplier's spend tiers count: the year starting on the first of
+// its tierYearStartMonth (1 is a calendar year), or the last 12 months.
+export const supplierTierPeriod = pgEnum("supplier_tier_period", [
+	"year",
+	"rolling",
+]);
+
 // A company we buy from. `code` is the short name Sumtracker used, e.g. "CANAM".
-export const suppliers = pgTable("suppliers", {
-	id: integer().primaryKey().generatedAlwaysAsIdentity(),
-	code: text().notNull().unique(),
-	name: text().notNull(),
-	phone: text(),
-	address1: text(),
-	address2: text(),
-	city: text(),
-	region: text(),
-	postalCode: text(),
-	country: text(),
-	paymentTerms: text(),
-	// For us only, e.g. "Free shipping over $1500".
-	notes: text(),
-	// Printed on every PO sent to them.
-	poNotes: text(),
-	// Days from sending a PO to it arriving. Stock is reordered early enough to
-	// last that long.
-	leadTimeDays: integer().notNull().default(14),
-	// Days of sales each PO should cover once it arrives. Longer means bigger,
-	// rarer orders.
-	coverDays: integer().notNull().default(30),
-	// Spend threshold: a suggested PO counts as ready once its total reaches
-	// this, e.g. their free-shipping minimum. Under it, it still shows once
-	// waiting would lose profit. 0 means ready as soon as anything needs
-	// ordering.
-	minimumOrder: numeric({ precision: 12, scale: 2, mode: "number" })
-		.notNull()
-		.default(0),
-	createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
-});
+export const suppliers = pgTable(
+	"suppliers",
+	{
+		id: integer().primaryKey().generatedAlwaysAsIdentity(),
+		code: text().notNull().unique(),
+		name: text().notNull(),
+		phone: text(),
+		address1: text(),
+		address2: text(),
+		city: text(),
+		region: text(),
+		postalCode: text(),
+		country: text(),
+		paymentTerms: text(),
+		// For us only, e.g. "Free shipping over $1500".
+		notes: text(),
+		// Printed on every PO sent to them.
+		poNotes: text(),
+		// Days from sending a PO to it arriving. Stock is reordered early enough to
+		// last that long.
+		leadTimeDays: integer().notNull().default(14),
+		// Days of sales each PO should cover once it arrives. Longer means bigger,
+		// rarer orders.
+		coverDays: integer().notNull().default(30),
+		// Spend threshold: a suggested PO counts as ready once its total reaches
+		// this, e.g. their free-shipping minimum. Under it, it still shows once
+		// waiting would lose profit. 0 means ready as soon as anything needs
+		// ordering.
+		minimumOrder: numeric({ precision: 12, scale: 2, mode: "number" })
+			.notNull()
+			.default(0),
+		// The period its spend tiers (supplierSpendTiers) are reached in. A
+		// year has a first month; rolling has none. Rules live in
+		// src/purchasing/tier-spend.ts.
+		tierPeriod: supplierTierPeriod().notNull().default("year"),
+		tierYearStartMonth: smallint().default(1),
+		createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+	},
+	(t) => [
+		check(
+			"suppliers_tier_year_start",
+			sql`case ${t.tierPeriod} when 'year' then ${t.tierYearStartMonth} between 1 and 12 else ${t.tierYearStartMonth} is null end`,
+		),
+	],
+);
+
+// A supplier's spend thresholds, e.g. Gold at $80,000 a year: what its
+// dealer program gives for buying that much in its tier period. Rules live
+// in src/purchasing/tier-spend.ts.
+export const supplierSpendTiers = pgTable(
+	"supplier_spend_tiers",
+	{
+		id: integer().primaryKey().generatedAlwaysAsIdentity(),
+		supplierId: integer()
+			.notNull()
+			.references(() => suppliers.id, { onDelete: "cascade" }),
+		name: text().notNull(),
+		// USD to spend in the period.
+		amount: numeric({ precision: 12, scale: 2, mode: "number" }).notNull(),
+	},
+	(t) => [
+		uniqueIndex("supplier_spend_tiers_name").on(
+			t.supplierId,
+			sql`lower(${t.name})`,
+		),
+		unique("supplier_spend_tiers_amount").on(t.supplierId, t.amount),
+		check("supplier_spend_tiers_name_not_blank", sql`btrim(${t.name}) <> ''`),
+		check("supplier_spend_tiers_amount_positive", sql`${t.amount} > 0`),
+	],
+);
 
 // Who a supplier's emails go to. Every PO and damage report goes to all of
 // them in one message. Rules live in src/purchasing/contacts.ts.
@@ -2142,6 +2188,63 @@ export const supplierUnavailable = pgTable(
 	(t) => [
 		primaryKey({ columns: [t.supplierId, t.productId] }),
 		index("supplier_unavailable_product_idx").on(t.productId),
+	],
+);
+
+// A supplier price list applied to its terms (productSuppliers) in one go:
+// which list it was (tier, e.g. "Dealer"), and when it was undone. Its
+// changes say what each product's terms were before and after, so it can be
+// undone as one, and show which list a product's price came from. Rules
+// live in src/purchasing/price-lists.ts.
+export const priceListImports = pgTable(
+	"price_list_imports",
+	{
+		id: integer().primaryKey().generatedAlwaysAsIdentity(),
+		supplierId: integer()
+			.notNull()
+			.references(() => suppliers.id, { onDelete: "cascade" }),
+		tier: text(),
+		// Where the list came from, e.g. its file name.
+		source: text(),
+		createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+		undoneAt: timestamp({ withTimezone: true }),
+	},
+	(t) => [
+		index("price_list_imports_supplier_idx").on(t.supplierId),
+		check(
+			"price_list_imports_tier_not_blank",
+			sql`${t.tier} is null or btrim(${t.tier}) <> ''`,
+		),
+		check(
+			"price_list_imports_source_not_blank",
+			sql`${t.source} is null or btrim(${t.source}) <> ''`,
+		),
+	],
+);
+
+// One product's terms an import changed: its part number, price per
+// purchase unit, or both, as they were and as the list set them.
+export const priceListChanges = pgTable(
+	"price_list_changes",
+	{
+		importId: integer()
+			.notNull()
+			.references(() => priceListImports.id, { onDelete: "cascade" }),
+		productId: integer()
+			.notNull()
+			.references(() => products.id),
+		supplierSkuBefore: text(),
+		supplierSkuAfter: text(),
+		costBefore: numeric({ precision: 12, scale: 4, mode: "number" }),
+		costAfter: numeric({ precision: 12, scale: 4, mode: "number" }),
+	},
+	(t) => [
+		primaryKey({ columns: [t.importId, t.productId] }),
+		index("price_list_changes_product_idx").on(t.productId),
+		check(
+			"price_list_changes_something",
+			sql`${t.supplierSkuBefore} is distinct from ${t.supplierSkuAfter} or ${t.costBefore} is distinct from ${t.costAfter}`,
+		),
 	],
 );
 
