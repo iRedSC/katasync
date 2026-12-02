@@ -10,6 +10,7 @@ import {
 	previewPriceList,
 	priceListImportsOf,
 	priceSources,
+	setPriceListUndone,
 	undoPriceListImport,
 } from "./price-lists";
 import { carry, createPurchasingDb } from "./purchasing.fixtures";
@@ -158,6 +159,17 @@ describe("price lists", () => {
 			undoPriceListImport(db, result.importId as number),
 		).rejects.toThrow("already undone");
 		expect(await priceSources(db, canam)).toEqual([]);
+
+		// Undoing the undo sets them again, still keeping the hand-set price.
+		expect(
+			await setPriceListUndone(db, result.importId as number, false),
+		).toMatchObject({
+			restored: 2,
+			kept: [{ sku: "CAN-H9200", field: "cost" }],
+		});
+		expect(await terms(a)).toEqual({ supplierSku: "H9100", cost: 12 });
+		expect(await terms(b)).toEqual({ supplierSku: "CAN-H9200", cost: 25 });
+		expect(await lineCost(atPrice)).toBe(12);
 	});
 
 	test("applies nothing it reports: mismatches, units, other suppliers' products", async () => {

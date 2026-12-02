@@ -259,10 +259,15 @@ export async function applyPriceList(
 	});
 }
 
-// Puts back the terms a batch changed, as one. A part number or price
-// changed again since (by hand, or a later list) is kept and reported.
+// Puts back the terms a batch changed, as one, or (undone false) sets them
+// as the batch did again, so an undo can itself be undone. A part number or
+// price changed since (by hand, or a later list) is kept and reported.
 // Draft lines that followed the price follow it back.
-export async function undoPriceListImport(db: Db, importId: number) {
+export async function setPriceListUndone(
+	db: Db,
+	importId: number,
+	undone: boolean,
+) {
 	return db.transaction(async (tx) => {
 		const [batch] = await tx
 			.select()
@@ -270,8 +275,12 @@ export async function undoPriceListImport(db: Db, importId: number) {
 			.where(eq(priceListImports.id, importId))
 			.for("update");
 		if (!batch) throw new PurchaseOrderError("No such price list import");
-		if (batch.undoneAt)
-			throw new PurchaseOrderError("That price list is already undone");
+		if ((batch.undoneAt !== null) === undone)
+			throw new PurchaseOrderError(
+				undone
+					? "That price list is already undone"
+					: "That price list is already in place",
+			);
 		await lockSupplierTerms(tx, batch.supplierId);
 		const changes = await tx
 			.select({
@@ -294,23 +303,28 @@ export async function undoPriceListImport(db: Db, importId: number) {
 		let draftLines = 0;
 		const kept: { sku: string; field: "supplier_sku" | "cost" }[] = [];
 		for (const { change: c, sku, nowSku, nowCost } of changes) {
-			const skuBack =
-				c.supplierSkuBefore !== c.supplierSkuAfter &&
-				nowSku === c.supplierSkuAfter;
-			const costBack =
-				c.costBefore !== c.costAfter && sameNumber(nowCost, c.costAfter);
-			if (c.supplierSkuBefore !== c.supplierSkuAfter && !skuBack)
-				kept.push({ sku, field: "supplier_sku" });
-			if (c.costBefore !== c.costAfter && !costBack)
-				kept.push({ sku, field: "cost" });
+			// Undoing goes from what the list set to what was there; redoing,
+			// the other way.
+			const [skuFrom, skuTo] = undone
+				? [c.supplierSkuAfter, c.supplierSkuBefore]
+				: [c.supplierSkuBefore, c.supplierSkuAfter];
+			const [costFrom, costTo] = undone
+				? [c.costAfter, c.costBefore]
+				: [c.costBefore, c.costAfter];
+			const skuMoves = skuFrom !== skuTo;
+			const costMoves = !sameNumber(costFrom, costTo);
+			const skuBack = skuMoves && nowSku === skuFrom;
+			const costBack = costMoves && sameNumber(nowCost, costFrom);
+			if (skuMoves && !skuBack) kept.push({ sku, field: "supplier_sku" });
+			if (costMoves && !costBack) kept.push({ sku, field: "cost" });
 			if (!skuBack && !costBack) continue;
 			// Straight to the row, not setOfferTerms: what it held is put back
 			// even if the supplier has stopped carrying the catalog since.
 			await tx
 				.update(productSuppliers)
 				.set({
-					...(skuBack ? { supplierSku: c.supplierSkuBefore } : {}),
-					...(costBack ? { cost: c.costBefore } : {}),
+					...(skuBack ? { supplierSku: skuTo } : {}),
+					...(costBack ? { cost: costTo } : {}),
 				})
 				.where(
 					and(
@@ -324,17 +338,20 @@ export async function undoPriceListImport(db: Db, importId: number) {
 					tx,
 					batch.supplierId,
 					c.productId,
-					c.costAfter,
-					c.costBefore,
+					costFrom,
+					costTo,
 				);
 		}
 		await tx
 			.update(priceListImports)
-			.set({ undoneAt: new Date() })
+			.set({ undoneAt: undone ? new Date() : null })
 			.where(eq(priceListImports.id, importId));
 		return { importId, restored, kept, draftLines };
 	});
 }
+
+export const undoPriceListImport = (db: Db, importId: number) =>
+	setPriceListUndone(db, importId, true);
 
 const sameNumber = (a: number | null, b: number | null) =>
 	a === null || b === null ? a === b : Math.abs(a - b) < 0.00005;
