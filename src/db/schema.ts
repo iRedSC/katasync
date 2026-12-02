@@ -95,12 +95,19 @@ export const productKind = pgEnum("product_kind", ["simple", "kit", "bundle"]);
 // stock, recipes, and listings all work on individual products. A group
 // lives while it has a product; the last one leaving deletes it
 // (src/products/groups.ts).
-export const productGroups = pgTable("product_groups", {
-	id: integer().primaryKey().generatedAlwaysAsIdentity(),
-	name: text().notNull().unique(),
-	imageUrl: text(),
-	createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
-});
+export const productGroups = pgTable(
+	"product_groups",
+	{
+		id: integer().primaryKey().generatedAlwaysAsIdentity(),
+		name: text().notNull().unique(),
+		imageUrl: text(),
+		createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+	},
+	// One group per name in any capitals, as setVariantGroups finds them.
+	(t) => [
+		uniqueIndex("product_groups_name_idx").on(sql`lower(btrim(${t.name}))`),
+	],
+);
 
 // The canonical record for one SKU. Listings on every channel map onto this.
 export const products = pgTable(

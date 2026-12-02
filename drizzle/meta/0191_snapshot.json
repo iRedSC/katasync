@@ -10292,7 +10292,23 @@
           "default": "now()"
         }
       },
-      "indexes": {},
+      "indexes": {
+        "product_groups_name_idx": {
+          "name": "product_groups_name_idx",
+          "columns": [
+            {
+              "expression": "lower(btrim(\"name\"))",
+              "asc": true,
+              "isExpression": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
