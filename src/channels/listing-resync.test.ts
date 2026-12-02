@@ -74,11 +74,17 @@ describe("resyncListing", () => {
 			expect.arrayContaining([
 				{ field: "title", was: "NyCor H9200 Adapter", now: "NyCor H9300" },
 				{ field: "sku", was: "CAN-H9200", now: "CAN-H9300" },
-				// A new SKU loses its product and is matched again by SKU.
-				{ field: "product", was: "CAN-H9200", now: "CAN-H9300" },
 			]),
 		);
-		expect((await row(id)).productId).toBe(h9300);
+		// A new SKU keeps its product and waits for someone to decide,
+		// even when it names another product.
+		expect(r.changes).not.toContainEqual(
+			expect.objectContaining({ field: "product" }),
+		);
+		expect(await row(id)).toMatchObject({
+			productId: h9200,
+			skuChangedFrom: "CAN-H9200",
+		});
 	});
 
 	test("marks one the channel no longer lists as gone", async () => {

@@ -47,6 +47,7 @@ export const SECRET_TABLES = [
 	"qz_certificate",
 	"damage_photo_uploads",
 	"po_file_uploads",
+	"product_photo_uploads",
 	// Buyers' email addresses.
 	"order_buyer_contacts",
 	// Signed TikTok links to buyers' photos and videos, and the photos.

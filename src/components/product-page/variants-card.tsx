@@ -4,6 +4,7 @@ import { Command as CommandPrimitive } from "cmdk";
 import { Loader2, Search } from "lucide-react";
 import { useState } from "react";
 import { Card } from "#/components/page";
+import { Tip } from "#/components/ui/tooltip";
 import { formatCount } from "#/lib/format";
 import { optimism, optimistic } from "#/lib/optimism";
 import { offerUndo } from "#/lib/undo";
@@ -279,20 +280,21 @@ export function VariantsCard({ d }: { d: ProductDetail }) {
 
 function VariantChip({ v, current }: { v: Variant; current: boolean }) {
 	return (
-		<Link
-			to="/products/$sku"
-			params={{ sku: v.sku }}
-			title={v.sku}
-			className={cn(
-				"rounded-lg px-2 py-0.5 font-medium",
-				current
-					? "bg-primary text-primary-foreground"
-					: "bg-surface hover:bg-surface-strong",
-				v.variantName === null && "font-normal italic",
-			)}
-		>
-			{v.variantName ?? v.sku}
-		</Link>
+		<Tip content={v.sku}>
+			<Link
+				to="/products/$sku"
+				params={{ sku: v.sku }}
+				className={cn(
+					"rounded-lg px-2 py-0.5 font-medium",
+					current
+						? "bg-primary text-primary-foreground"
+						: "bg-surface hover:bg-surface-strong",
+					v.variantName === null && "font-normal italic",
+				)}
+			>
+				{v.variantName ?? v.sku}
+			</Link>
+		</Tip>
 	);
 }
 

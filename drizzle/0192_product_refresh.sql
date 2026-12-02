@@ -19,4 +19,6 @@ ALTER TABLE "listings" ADD COLUMN "variant_title" text;--> statement-breakpoint
 ALTER TABLE "listings" ADD COLUMN "details_reported" boolean DEFAULT false NOT NULL;--> statement-breakpoint
 ALTER TABLE "products" ADD COLUMN "image_by_hand" boolean DEFAULT false NOT NULL;--> statement-breakpoint
 ALTER TABLE "product_photo_uploads" ADD CONSTRAINT "product_photo_uploads_product_id_products_id_fk" FOREIGN KEY ("product_id") REFERENCES "public"."products"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "listings" ADD CONSTRAINT "listings_details_reported" CHECK ("listings"."details_reported" or ("listings"."image_url" is null and "listings"."barcode" is null and "listings"."variant_title" is null));
+ALTER TABLE "listings" ADD CONSTRAINT "listings_details_reported" CHECK ("listings"."details_reported" or ("listings"."image_url" is null and "listings"."barcode" is null and "listings"."variant_title" is null));--> statement-breakpoint
+-- Claude reads them like every other table (src/mcp/query.ts); upload links stay secret.
+GRANT SELECT ON "product_photos" TO katasync_mcp;
