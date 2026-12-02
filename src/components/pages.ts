@@ -180,7 +180,7 @@ export const pages = [
 	},
 	{
 		to: "/listings",
-		label: "Unmatched listings",
+		label: "Listings to fix",
 		icon: Link2,
 		keys: "g l",
 		parent: "/settings",

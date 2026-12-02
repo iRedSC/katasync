@@ -1,3 +1,4 @@
+import { Link } from "@tanstack/react-router";
 import { ArrowRightLeft, MoreHorizontal, Trash2, Unlink } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { toast } from "sonner";
@@ -139,6 +140,13 @@ export function ListingsCard({ d }: { d: ProductDetail }) {
 											<span>
 												<Badge tone="warning">Gone</Badge>
 											</span>
+										</Tip>
+									)}
+									{l.skuChangedAt && (
+										<Tip content="Its SKU changed on the channel; still sells this">
+											<Link to="/listings">
+												<Badge tone="warning">SKU changed</Badge>
+											</Link>
 										</Tip>
 									)}
 								</div>

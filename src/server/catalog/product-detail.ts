@@ -33,8 +33,14 @@ export const getProductId = createServerFn({ method: "GET" })
 			.select({ id: products.id })
 			.from(products)
 			.where(eq(products.sku, data.sku));
-		if (!product) throw new Error(`No product ${data.sku}`);
-		return product.id;
+		if (product) return product.id;
+		// A link from before a rename still opens the product.
+		const [renamed] = await getDb()
+			.select({ id: productAliases.productId })
+			.from(productAliases)
+			.where(eq(productAliases.alias, data.sku));
+		if (!renamed) throw new Error(`No product ${data.sku}`);
+		return renamed.id;
 	});
 
 export const getProductDetail = createServerFn({ method: "GET" })
@@ -155,6 +161,8 @@ export const getProductDetail = createServerFn({ method: "GET" })
 					// never sold, as deleteListings allows.
 					goneAt: listings.goneAt,
 					sold: listingSold,
+					// Its channel SKU changed and waits for a decision.
+					skuChangedAt: listings.skuChangedAt,
 				})
 				.from(listings)
 				.innerJoin(stores, eq(stores.id, listings.storeId))
