@@ -8,11 +8,7 @@ import {
 	type ListingRemotes,
 	listingRemotes,
 } from "./listing-remote";
-import {
-	type ChannelHold,
-	holdSync,
-	settleSentSkuChanges,
-} from "./listing-sku-push";
+import { type ChannelHold, holdSync } from "./listing-sku-push";
 import { settleSentByItem } from "./listing-sku-taken";
 import { fillProductImages, matchListings, syncListings } from "./listings";
 import { stockLocations } from "./stores";
@@ -168,8 +164,6 @@ export async function resyncListing(
 			throw new Error(
 				`${at.store} answered with listing ${fresh.listing.externalId} for ${at.externalId}`,
 			);
-		await settleSentSkuChanges(db, at, fresh.listing.externalSku);
-
 		let now = at.id;
 		if (replace)
 			now = await db.transaction(async (tx) => {

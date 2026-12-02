@@ -5,7 +5,12 @@ import { LedgerError } from "#/inventory/ledger";
 import { listingEnded } from "#/products/archive";
 import { lockSku, skuHolder } from "#/products/sku";
 import { lockListings, mapListings } from "./listing-claims";
-import { namesProduct, noSkuChange, skuPushedHere } from "./listing-sku";
+import {
+	endsSkuChange,
+	noSkuChange,
+	readPushes,
+	skuPushedHere,
+} from "./listing-sku";
 import { awaitingProduct } from "./unmatched";
 
 export type ChannelListing = {
@@ -142,11 +147,10 @@ const skuWas = sql`nullif(btrim(${listings.externalSku}), '')`;
 const skuNow = sql`nullif(btrim(excluded.external_sku), '')`;
 const skuChanged = sql`(lower(${skuWas}) is distinct from lower(${skuNow}))`;
 // The new SKU names the listing's product, puts back the SKU it had, or is
-// the one katasync last pushed to this listing on its channel
-// (listing-sku-push.ts): a change made here is not one to decide again.
-const skuSettles = sql`(${namesProduct(sql`excluded.external_sku`, listings.productId)}
-	or (${listings.skuChangedAt} is not null and lower(${skuNow}) is not distinct from lower(nullif(btrim(${listings.skuChangedFrom}), '')))
-	or ${skuPushedHere})`;
+// the one katasync pushed to this listing on its channel and no sync has
+// read yet (listing-sku-push.ts): a change made here is not one to decide
+// again.
+const skuSettles = sql`(${endsSkuChange(sql`excluded.external_sku`)} or ${skuPushedHere})`;
 
 async function upsertListings(
 	tx: Db,
@@ -208,6 +212,12 @@ async function upsertListings(
 				or (excluded.details_reported and (${listings.imageUrl}, ${listings.barcode}, ${listings.variantTitle}, ${listings.detailsReported})
 					is distinct from (excluded.image_url, excluded.barcode, excluded.variant_title, true))`,
 		});
+	// Read now, so a push can't pass for a later edit on the channel.
+	await readPushes(
+		tx,
+		storeId,
+		batch.map((l) => l.externalId),
+	);
 }
 
 // Gives products without a photo the one their listing shows on the

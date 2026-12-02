@@ -1,12 +1,11 @@
 import { eq } from "drizzle-orm";
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { audited } from "#/audit/audited-db";
 import { runAs } from "#/audit/context";
 import { systemActor } from "#/auth/actor";
-import type { Db } from "#/db/client";
 import { auditEvents } from "#/db/identity-schema";
 import * as schema from "#/db/schema";
-import { createProduct, createTestDb } from "#/test/db";
+import { createProduct } from "#/test/db";
 import { syncEbay } from "./ebay";
 import {
 	amazonListingOf,
@@ -15,63 +14,22 @@ import {
 	ebaySkuRevision,
 	tiktokSkuEdit,
 } from "./listing-remote";
-import { busy, fakeRemotes, noHold } from "./listing-remote.fixtures";
+import { busy, noHold } from "./listing-remote.fixtures";
 import { resyncListing } from "./listing-resync";
-import { pushListingSku, skuSetByKatasync } from "./listing-sku-push";
+import { pushListingSku } from "./listing-sku-push";
+import {
+	byExternalId,
+	changes,
+	freshPushWorld,
+	listed,
+	push,
+	setOnChannel,
+	synced,
+	w,
+} from "./listing-sku-push.fixtures";
 import { settleSentByItem } from "./listing-sku-taken";
-import { type ChannelListing, mapListing, syncListings } from "./listings";
 
-let db: Db;
-let stores: Record<"shopify" | "ebay" | "amazon", number>;
-let adapter: number;
-let fake: ReturnType<typeof fakeRemotes>;
-
-// A listing both on the fake channel and here, matched to the adapter.
-async function listed(
-	channel: keyof typeof stores,
-	externalId: string,
-	externalSku: string | null,
-) {
-	const listing: ChannelListing = {
-		externalId,
-		externalSku,
-		title: "NyCor H9200 Adapter",
-		fulfillment: "merchant",
-	};
-	fake.channels[channel].set(externalId, { listing, imageUrl: null });
-	await syncListings(db, stores[channel], [listing]);
-	const row = await byExternalId(channel, externalId);
-	await mapListing(db, row.id, adapter);
-	return row.id;
-}
-
-async function byExternalId(channel: keyof typeof stores, externalId: string) {
-	const [row] = await db
-		.select()
-		.from(schema.listings)
-		.where(eq(schema.listings.externalId, externalId));
-	expect(row?.storeId).toBe(stores[channel]);
-	return row;
-}
-
-const changes = () => db.select().from(schema.listingSkuPushes);
-const push = (id: number, sku: string, hold = noHold) =>
-	pushListingSku(db, id, sku, { remotes: fake.remotes, hold });
-
-beforeEach(async () => {
-	db = await createTestDb();
-	const rows = await db
-		.insert(schema.stores)
-		.values([
-			{ channel: "shopify", name: "Shopify" },
-			{ channel: "ebay", name: "eBay US" },
-			{ channel: "amazon", name: "Amazon US" },
-		])
-		.returning();
-	stores = { shopify: rows[0].id, ebay: rows[1].id, amazon: rows[2].id };
-	adapter = await createProduct(db, "CAN-H9200", "simple");
-	fake = fakeRemotes();
-});
+freshPushWorld();
 
 describe("pushListingSku", () => {
 	test("changes it on the channel, then here, keeping the product", async () => {
@@ -81,11 +39,14 @@ describe("pushListingSku", () => {
 			was: "CAN-H9300",
 			now: "CAN-H9200",
 		});
-		expect(fake.channels.shopify.get("gid://v/1")?.listing.externalSku).toBe(
+		expect(w.fake.channels.shopify.get("gid://v/1")?.listing.externalSku).toBe(
 			"CAN-H9200",
 		);
 		const row = await byExternalId("shopify", "gid://v/1");
-		expect(row).toMatchObject({ externalSku: "CAN-H9200", productId: adapter });
+		expect(row).toMatchObject({
+			externalSku: "CAN-H9200",
+			productId: w.adapter,
+		});
 		expect(await changes()).toMatchObject([
 			{
 				listingId: id,
@@ -100,12 +61,12 @@ describe("pushListingSku", () => {
 	test("the audit log says who changed it, asked and answered", async () => {
 		const id = await listed("shopify", "gid://v/1", "CAN-H9300");
 		await runAs(systemActor("script"), "test:push", () =>
-			pushListingSku(audited(db), id, "CAN-H9200", {
-				remotes: fake.remotes,
+			pushListingSku(audited(w.db), id, "CAN-H9200", {
+				remotes: w.fake.remotes,
 				hold: noHold,
 			}),
 		);
-		const logged = await db
+		const logged = await w.db
 			.select()
 			.from(auditEvents)
 			.where(eq(auditEvents.tableName, "listing_sku_pushes"));
@@ -119,34 +80,20 @@ describe("pushListingSku", () => {
 		]);
 	});
 
-	test("the next sync sees the new SKU as nothing new", async () => {
+	test("the next sync sees the new SKU as nothing new, and reads the push", async () => {
 		const id = await listed("shopify", "gid://v/1", "CAN-H9300");
-		await push(id, "CAN-H9200");
-		const shown = fake.channels.shopify.get("gid://v/1");
-		if (!shown) throw new Error("not listed");
-		await syncListings(db, stores.shopify, [shown.listing]);
-		expect(await byExternalId("shopify", "gid://v/1")).toMatchObject({
-			productId: adapter,
+		await push(id, "CAN-H9200-B");
+		expect(await synced("shopify", "gid://v/1")).toMatchObject({
+			productId: w.adapter,
+			skuChangedAt: null,
 		});
-		expect(
-			await skuSetByKatasync(
-				db,
-				{ storeId: stores.shopify, externalId: "gid://v/1" },
-				"CAN-H9200",
-			),
-		).toBe(true);
-		expect(
-			await skuSetByKatasync(
-				db,
-				{ storeId: stores.shopify, externalId: "gid://v/1" },
-				"CAN-H9999",
-			),
-		).toBe(false);
+		const [c] = await changes();
+		expect(c.observedAt).not.toBeNull();
 	});
 
 	test("a refusal changes nothing here and says why", async () => {
 		const id = await listed("shopify", "gid://v/1", "CAN-H9300");
-		fake.fail.next = new ChannelRefusal("Shopify refused it: SKU too long");
+		w.fake.fail.next = new ChannelRefusal("Shopify refused it: SKU too long");
 		await expect(push(id, "CAN-H9200")).rejects.toThrow("SKU too long");
 		expect(await byExternalId("shopify", "gid://v/1")).toMatchObject({
 			externalSku: "CAN-H9300",
@@ -154,64 +101,50 @@ describe("pushListingSku", () => {
 		expect(await changes()).toMatchObject([
 			{ state: "refused", error: "Shopify refused it: SKU too long" },
 		]);
-		expect(
-			await skuSetByKatasync(
-				db,
-				{ storeId: stores.shopify, externalId: "gid://v/1" },
-				"CAN-H9200",
-			),
-		).toBe(false);
+		// The same SKU set on Shopify by hand is a person's change to decide.
+		setOnChannel("shopify", "gid://v/1", "CAN-H9300-B");
+		expect(await synced("shopify", "gid://v/1")).toMatchObject({
+			skuChangedFrom: "CAN-H9300",
+		});
 	});
 
 	test("a lost answer stays sent until a re-sync shows it took", async () => {
 		const id = await listed("shopify", "gid://v/1", "CAN-H9300");
 		// The channel changed it, but the answer never came back.
-		fake.fail.next = new Error("fetch failed");
-		const shown = fake.channels.shopify.get("gid://v/1");
-		if (!shown) throw new Error("not listed");
+		w.fake.fail.lost = new Error("fetch failed");
 		await expect(push(id, "CAN-H9200")).rejects.toThrow(/re-sync the listing/);
 		expect(await changes()).toMatchObject([{ state: "sent" }]);
-		// A sync reading it now can tell the new SKU was ours.
-		expect(
-			await skuSetByKatasync(
-				db,
-				{ storeId: stores.shopify, externalId: "gid://v/1" },
-				"CAN-H9200",
-			),
-		).toBe(true);
-
-		fake.channels.shopify.set("gid://v/1", {
-			...shown,
-			listing: { ...shown.listing, externalSku: "CAN-H9200" },
+		expect(await byExternalId("shopify", "gid://v/1")).toMatchObject({
+			externalSku: "CAN-H9300",
 		});
-		await resyncListing(db, id, { remotes: fake.remotes, hold: noHold });
+		await resyncListing(w.db, id, { remotes: w.fake.remotes, hold: noHold });
 		expect(await changes()).toMatchObject([
 			{ state: "confirmed", toExternalId: "gid://v/1" },
 		]);
+		expect(await byExternalId("shopify", "gid://v/1")).toMatchObject({
+			externalSku: "CAN-H9200",
+			productId: w.adapter,
+			skuChangedAt: null,
+		});
 	});
 
 	test("a sync reading a lost-answer SKU keeps the product with nothing to decide", async () => {
 		const id = await listed("shopify", "gid://v/1", "CAN-H9300");
-		fake.fail.next = new Error("fetch failed");
-		const shown = fake.channels.shopify.get("gid://v/1");
-		if (!shown) throw new Error("not listed");
-		await expect(push(id, "CAN-H9200")).rejects.toThrow(/re-sync the listing/);
+		w.fake.fail.lost = new Error("fetch failed");
+		await expect(push(id, "CAN-H9200-B")).rejects.toThrow(
+			/re-sync the listing/,
+		);
 		// Here it still has the old SKU; the channel reports the pushed one.
-		await syncListings(db, stores.shopify, [
-			{ ...shown.listing, externalSku: "CAN-H9200" },
-		]);
-		expect(await byExternalId("shopify", "gid://v/1")).toMatchObject({
-			productId: adapter,
-			externalSku: "CAN-H9200",
+		expect(await synced("shopify", "gid://v/1")).toMatchObject({
+			productId: w.adapter,
+			externalSku: "CAN-H9200-B",
 			skuChangedAt: null,
 		});
 		// A SKU katasync didn't push still waits for a person.
-		await syncListings(db, stores.shopify, [
-			{ ...shown.listing, externalSku: "CAN-H9999" },
-		]);
-		expect(await byExternalId("shopify", "gid://v/1")).toMatchObject({
-			productId: adapter,
-			skuChangedFrom: "CAN-H9200",
+		setOnChannel("shopify", "gid://v/1", "CAN-H9999");
+		expect(await synced("shopify", "gid://v/1")).toMatchObject({
+			productId: w.adapter,
+			skuChangedFrom: "CAN-H9200-B",
 		});
 	});
 
@@ -222,18 +155,18 @@ describe("pushListingSku", () => {
 		expect(await byExternalId("ebay", "CAN-H9200")).toMatchObject({
 			id: pushed.listingId,
 			externalSku: "CAN-H9200",
-			productId: adapter,
+			productId: w.adapter,
 			goneAt: null,
 		});
 		const old = await byExternalId("ebay", "CAN-H9300");
 		expect(old.goneAt).not.toBeNull();
-		expect(old.productId).toBe(adapter);
+		expect(old.productId).toBe(w.adapter);
 
 		const undone = await push(pushed.listingId, "CAN-H9300");
 		expect(undone.listingId).toBe(id);
 		expect(await byExternalId("ebay", "CAN-H9300")).toMatchObject({
 			goneAt: null,
-			productId: adapter,
+			productId: w.adapter,
 		});
 	});
 
@@ -243,7 +176,7 @@ describe("pushListingSku", () => {
 			/Amazon SKUs can't change/,
 		);
 		const gone = await listed("shopify", "gid://v/1", "CAN-H9300");
-		await db
+		await w.db
 			.update(schema.listings)
 			.set({ goneAt: new Date() })
 			.where(eq(schema.listings.id, gone));
@@ -258,7 +191,7 @@ describe("pushListingSku", () => {
 			/sync .* running/,
 		);
 		expect(await changes()).toEqual([]);
-		expect(fake.channels.shopify.get("gid://v/1")?.listing.externalSku).toBe(
+		expect(w.fake.channels.shopify.get("gid://v/1")?.listing.externalSku).toBe(
 			"CAN-H9300",
 		);
 	});
@@ -332,7 +265,7 @@ describe("channel calls", () => {
 describe("an eBay SKU change whose answer was lost", () => {
 	async function lost() {
 		const id = await listed("ebay", "CAN-H9300", "CAN-H9300");
-		fake.fail.lost = new Error("fetch failed");
+		w.fake.fail.lost = new Error("fetch failed");
 		await expect(push(id, "CAN-H9100")).rejects.toThrow(/re-sync the listing/);
 		expect(await changes()).toMatchObject([
 			{ state: "sent", itemId: "item:CAN-H9300" },
@@ -342,8 +275,8 @@ describe("an eBay SKU change whose answer was lost", () => {
 
 	test("a re-sync finds it by its item and moves the listing, keeping its product", async () => {
 		const id = await lost();
-		const r = await resyncListing(db, id, {
-			remotes: fake.remotes,
+		const r = await resyncListing(w.db, id, {
+			remotes: w.fake.remotes,
 			hold: noHold,
 		});
 		const moved = await byExternalId("ebay", "CAN-H9100");
@@ -354,7 +287,7 @@ describe("an eBay SKU change whose answer was lost", () => {
 			now: "CAN-H9100",
 		});
 		expect(moved).toMatchObject({
-			productId: adapter,
+			productId: w.adapter,
 			goneAt: null,
 			skuChangedAt: null,
 		});
@@ -367,8 +300,8 @@ describe("an eBay SKU change whose answer was lost", () => {
 	test("the next eBay sync settles it before the new key can match elsewhere", async () => {
 		await lost();
 		// What the new SKU would be matched to as a listing of its own.
-		await createProduct(db, "CAN-H9100", "simple");
-		const items = await fake.remotes.ebay.items?.();
+		await createProduct(w.db, "CAN-H9100", "simple");
+		const items = await w.fake.remotes.ebay.items?.();
 		const active = [...(items ?? [])]
 			.map(
 				([id, sku]) =>
@@ -390,9 +323,9 @@ describe("an eBay SKU change whose answer was lost", () => {
 				return Response.json({ orders: [] });
 			}),
 		);
-		await syncEbay(db, { listings: (work) => work() });
+		await syncEbay(w.db, { listings: (work) => work() });
 		expect(await byExternalId("ebay", "CAN-H9100")).toMatchObject({
-			productId: adapter,
+			productId: w.adapter,
 			skuChangedAt: null,
 		});
 		expect(await changes()).toMatchObject([{ state: "confirmed" }]);
@@ -401,8 +334,8 @@ describe("an eBay SKU change whose answer was lost", () => {
 	test("one whose item still shows the old SKU was refused", async () => {
 		const id = await lost();
 		await settleSentByItem(
-			db,
-			stores.ebay,
+			w.db,
+			w.stores.ebay,
 			new Map([["item:CAN-H9300", "CAN-H9300"]]),
 		);
 		expect(await changes()).toMatchObject([
@@ -413,7 +346,7 @@ describe("an eBay SKU change whose answer was lost", () => {
 
 	test("an item eBay no longer lists says neither, so it stays sent", async () => {
 		await lost();
-		await settleSentByItem(db, stores.ebay, new Map());
+		await settleSentByItem(w.db, w.stores.ebay, new Map());
 		expect(await changes()).toMatchObject([{ state: "sent" }]);
 	});
 });
