@@ -807,6 +807,10 @@ export const listingSkuPushes = pgTable(
 		// The listing's external ID once the channel took it: the same, except
 		// on eBay, where a listing is keyed by its SKU.
 		toExternalId: text(),
+		// eBay's item ID, which a new SKU doesn't change, written before eBay
+		// is asked: eBay keys a listing by its SKU, so a change whose answer
+		// was lost is found again by its item. Null on other channels.
+		itemId: text(),
 		state: listingSkuPushState().notNull().default("sent"),
 		// The channel's refusal.
 		error: text(),

@@ -9,7 +9,8 @@ import type { ChannelHold } from "./listing-sku-push";
 
 // Channels in memory, for tests: each holds its listings by external ID, and
 // changing a SKU changes it there. eBay keys a listing by its SKU, as the
-// real one does. Nothing here reaches a real channel.
+// real one does, and keeps an item ID through the change. Nothing here
+// reaches a real channel.
 
 export type FakeChannel = Map<string, RemoteListing>;
 
@@ -20,8 +21,17 @@ export function fakeRemotes() {
 		tiktok: new Map() as FakeChannel,
 		amazon: new Map() as FakeChannel,
 	};
-	// What the next SKU change does instead of succeeding.
-	const fail: { next: Error | null } = { next: null };
+	// What the next SKU change does instead of succeeding, or (lost) after
+	// succeeding, as an answer lost on the way back.
+	const fail: { next: Error | null; lost: Error | null } = {
+		next: null,
+		lost: null,
+	};
+	// eBay's item IDs: each item's current key. An item not yet here is
+	// named for the key it was first seen under.
+	const ebayItems = new Map<string, string>();
+	const itemOf = (key: string) =>
+		[...ebayItems].find(([, k]) => k === key)?.[0] ?? `item:${key}`;
 
 	const remote = (
 		channel: keyof typeof channels,
@@ -32,21 +42,44 @@ export function fakeRemotes() {
 		),
 		changeSku: {
 			can: true,
-			change: vi.fn(async ({ externalId }, sku: string) => {
-				const error = fail.next;
-				fail.next = null;
-				if (error) throw error;
-				const shown = channels[channel].get(externalId);
-				if (!shown) throw new ChannelRefusal("Not listed");
-				const key = keyedBySku ? sku : externalId;
-				channels[channel].delete(externalId);
-				channels[channel].set(key, {
-					...shown,
-					listing: { ...shown.listing, externalId: key, externalSku: sku },
-				});
-				return { externalId: key };
-			}),
+			change: vi.fn(
+				async (
+					{ externalId },
+					sku: string,
+					noteItem: (itemId: string) => Promise<void>,
+				) => {
+					const error = fail.next;
+					fail.next = null;
+					if (error) throw error;
+					const shown = channels[channel].get(externalId);
+					if (!shown) throw new ChannelRefusal("Not listed");
+					const key = keyedBySku ? sku : externalId;
+					if (keyedBySku) {
+						const item = itemOf(externalId);
+						await noteItem(item);
+						ebayItems.set(item, key);
+					}
+					channels[channel].delete(externalId);
+					channels[channel].set(key, {
+						...shown,
+						listing: { ...shown.listing, externalId: key, externalSku: sku },
+					});
+					const lost = fail.lost;
+					fail.lost = null;
+					if (lost) throw lost;
+					return { externalId: key };
+				},
+			),
 		},
+		...(keyedBySku && {
+			items: async () =>
+				new Map(
+					[...channels[channel]].map(([key, r]) => [
+						itemOf(key),
+						r.listing.externalSku,
+					]),
+				),
+		}),
 	});
 
 	const remotes: ListingRemotes = {

@@ -2,9 +2,14 @@ import { type } from "arktype";
 import { XMLParser } from "fast-xml-parser";
 import { ebayStockPage, trading } from "#/stock-push/channels/ebay";
 import { MARKETPLACE_US, spApi } from "./amazon-api";
-import { activeListings } from "./ebay";
-import { type ChannelListing, cleanTitle } from "./listings";
+import { activeListings, type EbayItemSkus } from "./ebay";
+import type { ChannelListing } from "./listings";
 import { shopifyQuery, userErrors } from "./shopify/client";
+import {
+	shopifyVariant,
+	VARIANT_FIELDS,
+	variantListing,
+} from "./shopify/variant-listing";
 import { AMAZON_SKU_FIXED } from "./sku-support";
 import { productsPage, shopCipher, tiktokApi } from "./tiktok";
 
@@ -29,16 +34,23 @@ export type ListingRemote = {
 		externalSku: string | null;
 	}): Promise<RemoteListing | null>;
 	// Changes the listing's SKU on the channel. Resolves only once the channel
-	// has taken it, with the external ID the listing goes by after.
+	// has taken it, with the external ID the listing goes by after. A channel
+	// that keys listings by SKU (eBay) first awaits noteItem with the ID of
+	// the item it changes, which keeps through the change, so a change whose
+	// answer is lost can be found again (items).
 	changeSku:
 		| {
 				can: true;
 				change(
 					l: { externalId: string; externalSku: string | null },
 					sku: string,
+					noteItem: (itemId: string) => Promise<void>,
 				): Promise<{ externalId: string }>;
 		  }
 		| { can: false; why: string };
+	// Each item's own SKU by the ID noteItem gave; only on a channel that
+	// gives one.
+	items?: () => Promise<EbayItemSkus>;
 };
 
 export type ListingRemotes = Record<
@@ -49,30 +61,14 @@ export type ListingRemotes = Record<
 // --- Shopify: a listing is a variant; its SKU lives on its inventory item.
 
 const variant = type({
-	productVariant: type({
-		id: "string",
-		sku: "string | null",
-		displayName: "string",
-		image: type({ url: "string" }).or("null"),
-		inventoryItem: { id: "string" },
-		product: {
-			tags: "string[]",
-			productType: "string",
-			vendor: "string",
-			status: "string",
-			featuredMedia: type({
-				preview: { image: type({ url: "string" }).or("null") },
-			}).or("null"),
-		},
-	}).or("null"),
+	productVariant: shopifyVariant
+		.and({ inventoryItem: { id: "string" } })
+		.or("null"),
 });
 
 const VARIANT_QUERY = `
 query Variant($id: ID!) {
-	productVariant(id: $id) {
-		id sku displayName image { url } inventoryItem { id }
-		product { tags productType vendor status featuredMedia { preview { image { url } } } }
-	}
+	productVariant(id: $id) { ${VARIANT_FIELDS} inventoryItem { id } }
 }`;
 
 const SKU_MUTATION = `
@@ -90,34 +86,20 @@ const skuResult = type({
 	},
 });
 
-async function shopifyVariant(id: string) {
+async function shopifyVariantOf(id: string) {
 	return variant.assert(await shopifyQuery(VARIANT_QUERY, { id }))
 		.productVariant;
 }
 
 export const shopifyRemote: ListingRemote = {
 	async fetch({ externalId }) {
-		const v = await shopifyVariant(externalId);
-		if (!v) return null;
-		return {
-			listing: {
-				externalId: v.id,
-				externalSku: v.sku || null,
-				title: cleanTitle(v.displayName),
-				fulfillment: "merchant",
-				tags: v.product.tags,
-				productType: v.product.productType || null,
-				vendor: v.product.vendor || null,
-				status: v.product.status,
-			},
-			imageUrl:
-				v.image?.url ?? v.product.featuredMedia?.preview.image?.url ?? null,
-		};
+		const v = await shopifyVariantOf(externalId);
+		return v && variantListing(v);
 	},
 	changeSku: {
 		can: true,
 		async change({ externalId }, sku) {
-			const v = await shopifyVariant(externalId);
+			const v = await shopifyVariantOf(externalId);
 			if (!v) throw new ChannelRefusal("Shopify doesn't list it any more");
 			const r = skuResult.assert(
 				await shopifyQuery(SKU_MUTATION, {
@@ -207,14 +189,15 @@ export const ebayRemote: ListingRemote = {
 	// GetMyeBaySelling has no lookup by SKU, so this reads every active
 	// listing, as a sync does, and keeps the one asked for.
 	async fetch({ externalId }) {
-		const listing = (await activeListings()).find(
+		const listing = (await activeListings()).listings.find(
 			(l) => l.externalId === externalId,
 		);
 		return listing ? { listing, imageUrl: null } : null;
 	},
+	items: async () => (await activeListings()).items,
 	changeSku: {
 		can: true,
-		async change({ externalId }, sku) {
+		async change({ externalId }, sku, noteItem) {
 			const { places, blind } = await ebayPlaces();
 			if (blind.has(externalId))
 				throw new ChannelRefusal(
@@ -232,6 +215,7 @@ export const ebayRemote: ListingRemote = {
 				throw new ChannelRefusal(
 					`It's on ${items.length} eBay items; change it on eBay so they stay together`,
 				);
+			await noteItem(items[0].itemId);
 			const error = ebayRevisionError(
 				await trading(
 					"ReviseFixedPriceItem",

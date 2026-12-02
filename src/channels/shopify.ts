@@ -1,6 +1,5 @@
 import { type } from "arktype";
 import {
-	cleanTitle,
 	fillProductImages,
 	markGoneListings,
 	matchListings,
@@ -10,6 +9,11 @@ import type { FeedPhase } from "#/channels/pass-feeds";
 import { shopifyQuery } from "#/channels/shopify/client";
 import { ingestMatching, ingestShopifyOrder } from "#/channels/shopify/ingest";
 import { syncShipFrom } from "#/channels/shopify/ship-from";
+import {
+	shopifyVariant,
+	VARIANT_FIELDS,
+	variantListing,
+} from "#/channels/shopify/variant-listing";
 import {
 	advanceOrderCursor,
 	ensureStore,
@@ -40,23 +44,7 @@ export {
 const variantsPage = type({
 	productVariants: {
 		pageInfo: { hasNextPage: "boolean", "endCursor?": "string | null" },
-		nodes: type({
-			id: "string",
-			sku: "string | null",
-			displayName: "string",
-			title: "string",
-			barcode: "string | null",
-			image: type({ url: "string" }).or("null"),
-			product: {
-				tags: "string[]",
-				productType: "string",
-				vendor: "string",
-				status: "string",
-				featuredMedia: type({
-					preview: { image: type({ url: "string" }).or("null") },
-				}).or("null"),
-			},
-		}).array(),
+		nodes: shopifyVariant.array(),
 	},
 });
 
@@ -64,10 +52,7 @@ const VARIANTS_QUERY = `
 query Variants($cursor: String) {
 	productVariants(first: 250, after: $cursor) {
 		pageInfo { hasNextPage endCursor }
-		nodes {
-			id sku displayName title barcode image { url }
-			product { tags productType vendor status featuredMedia { preview { image { url } } } }
-		}
+		nodes { ${VARIANT_FIELDS} }
 	}
 }`;
 
@@ -88,7 +73,6 @@ export async function syncShopify(
 	// Listings first, so order lines can resolve to products.
 	let cursor: string | null = null;
 	let variants = 0;
-	// The variant's own photo, else its product's main one.
 	const images: { externalId: string; imageUrl: string }[] = [];
 	const reported: string[] = [];
 	const listed = await options.listings?.(async () => {
@@ -96,34 +80,16 @@ export async function syncShopify(
 			const page = variantsPage.assert(
 				await shopifyQuery(VARIANTS_QUERY, { cursor }),
 			);
-			const nodes = page.productVariants.nodes;
-			variants += nodes.length;
-			const imageOf = (v: (typeof nodes)[number]) =>
-				v.image?.url ?? v.product.featuredMedia?.preview.image?.url ?? null;
-			for (const v of nodes) {
-				reported.push(v.id);
-				const url = imageOf(v);
-				if (url) images.push({ externalId: v.id, imageUrl: url });
+			const read = page.productVariants.nodes.map(variantListing);
+			variants += read.length;
+			for (const { listing, imageUrl } of read) {
+				reported.push(listing.externalId);
+				if (imageUrl) images.push({ externalId: listing.externalId, imageUrl });
 			}
 			await syncListings(
 				db,
 				store.id,
-				nodes.map((v) => ({
-					externalId: v.id,
-					externalSku: v.sku || null,
-					title: cleanTitle(v.displayName),
-					fulfillment: "merchant" as const,
-					tags: v.product.tags,
-					productType: v.product.productType || null,
-					vendor: v.product.vendor || null,
-					status: v.product.status,
-					details: {
-						imageUrl: imageOf(v),
-						barcode: v.barcode,
-						// A product without variants has one called "Default Title".
-						variantTitle: v.title === "Default Title" ? null : v.title,
-					},
-				})),
+				read.map((r) => r.listing),
 			);
 			cursor = page.productVariants.pageInfo.hasNextPage
 				? (page.productVariants.pageInfo.endCursor ?? null)

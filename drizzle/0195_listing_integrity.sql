@@ -18,6 +18,7 @@ CREATE TABLE "listing_sku_pushes" (
 	"from_sku" text,
 	"to_sku" text NOT NULL,
 	"to_external_id" text,
+	"item_id" text,
 	"state" "listing_sku_push_state" DEFAULT 'sent' NOT NULL,
 	"error" text,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,

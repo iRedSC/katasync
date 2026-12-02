@@ -10,6 +10,7 @@ import {
 	type ListingRemotes,
 	listingRemotes,
 } from "./listing-remote";
+import { recordTaken } from "./listing-sku-taken";
 import { skuChangeBlocked } from "./sku-support";
 import { TiktokError } from "./tiktok";
 
@@ -86,7 +87,12 @@ export async function pushListingSku(
 			.returning({ id: listingSkuPushes.id });
 		let taken: { externalId: string };
 		try {
-			taken = await remote.change(l, sku);
+			taken = await remote.change(l, sku, async (itemId) => {
+				await db
+					.update(listingSkuPushes)
+					.set({ itemId })
+					.where(eq(listingSkuPushes.id, change.id));
+			});
 		} catch (error) {
 			// A refusal is final. Anything else (no answer, a server error)
 			// may or may not have changed it, so the change stays sent until
@@ -132,53 +138,6 @@ export async function pushListingSku(
 		was: l.externalSku,
 		now: sku,
 	};
-}
-
-// The listing here after the channel took the new SKU, keeping its product.
-// Returns the ID of the listing that carries it.
-async function recordTaken(
-	tx: Db,
-	l: { id: number; storeId: number; externalId: string },
-	sku: string,
-	externalId: string,
-): Promise<number> {
-	if (externalId === l.externalId) {
-		await tx
-			.update(listings)
-			.set({ externalSku: sku, updatedAt: sql`now()` })
-			.where(eq(listings.id, l.id));
-		return l.id;
-	}
-	// Keyed anew (eBay): the new key takes over what the listing sells; the
-	// old one is gone from the channel but stays, since past orders name it.
-	const [old] = await tx
-		.select()
-		.from(listings)
-		.where(eq(listings.id, l.id))
-		.for("update");
-	const carried = {
-		externalSku: sku,
-		title: old.title,
-		fulfillment: old.fulfillment,
-		tags: old.tags,
-		productType: old.productType,
-		vendor: old.vendor,
-		status: old.status,
-		productId: old.productId,
-	};
-	const [moved] = await tx
-		.insert(listings)
-		.values({ storeId: l.storeId, externalId, ...carried })
-		.onConflictDoUpdate({
-			target: [listings.storeId, listings.externalId],
-			set: { ...carried, goneAt: null, updatedAt: sql`now()` },
-		})
-		.returning({ id: listings.id });
-	await tx
-		.update(listings)
-		.set({ goneAt: sql`now()`, updatedAt: sql`now()` })
-		.where(eq(listings.id, l.id));
-	return moved.id;
 }
 
 // Whether the SKU a channel now reports for a listing is the one katasync

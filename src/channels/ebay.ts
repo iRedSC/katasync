@@ -5,6 +5,7 @@ import type { Db } from "#/db/client";
 import { type ChannelOrder, ingestOrder } from "#/orders/ingest";
 import { applyListingsToOrders } from "#/orders/remap";
 import type { OrderTax } from "#/orders/tax";
+import { settleSentByItem } from "./listing-sku-taken";
 import {
 	type ChannelListing,
 	markGoneListings,
@@ -309,8 +310,11 @@ const xml = new XMLParser({
 // A page of active listings as listings, keyed the way order lines name them:
 // each variation by its SKU, a listing without variations by its SKU, or by
 // item ID when it has none. A listing with variations only sells those.
+// Also each item without variations' own SKU by item ID, which a new SKU
+// doesn't change (see listing_sku_pushes.item_id).
 export function ebayListingsPage(body: string): {
 	listings: ChannelListing[];
+	items: EbayItemSkus;
 	pages: number;
 } {
 	const response = activePage.assert(xml.parse(body)).GetMyeBaySellingResponse;
@@ -319,7 +323,9 @@ export function ebayListingsPage(body: string): {
 			`eBay refused the listings: ${response.Errors?.map((e) => e.LongMessage).join("; ")}`,
 		);
 	const listings = new Map<string, ChannelListing>();
+	const items: EbayItemSkus = new Map();
 	for (const item of response.ActiveList?.ItemArray?.Item ?? []) {
+		if (!item.Variations) items.set(item.ItemID, item.SKU?.trim() || null);
 		const sold = item.Variations
 			? item.Variations.Variation.map((v) => ({
 					sku: v.SKU?.trim() || null,
@@ -340,12 +346,20 @@ export function ebayListingsPage(body: string): {
 	}
 	return {
 		listings: [...listings.values()],
+		items,
 		pages: response.ActiveList?.PaginationResult.TotalNumberOfPages ?? 0,
 	};
 }
 
-export async function activeListings(): Promise<ChannelListing[]> {
+// An item's own SKU by its item ID, null when it has none.
+export type EbayItemSkus = Map<string, string | null>;
+
+export async function activeListings(): Promise<{
+	listings: ChannelListing[];
+	items: EbayItemSkus;
+}> {
 	const all: ChannelListing[] = [];
+	const items: EbayItemSkus = new Map();
 	for (let page = 1, pages = 1; page <= pages; page++) {
 		const response = await fetch(`${API}/ws/api.dll`, {
 			method: "POST",
@@ -375,9 +389,10 @@ export async function activeListings(): Promise<ChannelListing[]> {
 			);
 		const result = ebayListingsPage(await response.text());
 		all.push(...result.listings);
+		for (const [item, sku] of result.items) items.set(item, sku);
 		pages = result.pages;
 	}
-	return all;
+	return { listings: all, items };
 }
 
 const FIRST_SYNC_DAYS = 60;
@@ -397,8 +412,12 @@ export async function syncEbay(
 	let listings = 0;
 	let created = 0;
 	await options.listings?.(async () => {
-		const active = await activeListings();
+		const { listings: active, items } = await activeListings();
 		listings = active.length;
+		// Before the listings: a SKU change whose answer was lost, if eBay
+		// took it, moves its listing to the new key with its product, so the
+		// new key isn't taken for a new listing and matched anew.
+		await settleSentByItem(db, store.id, items);
 		await syncListings(db, store.id, active);
 		await markGoneListings(
 			db,

@@ -6292,6 +6292,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "item_id": {
+          "name": "item_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "state": {
           "name": "state",
           "type": "listing_sku_push_state",
