@@ -33,7 +33,9 @@ const listInput = {
 					.positive()
 					.nullable()
 					.optional()
-					.describe("How many their unit holds, when the list says"),
+					.describe(
+						"How many their unit holds, when the list says; null only when it doesn't (12 EA or CS/12 is 12)",
+					),
 				unit: z.string().nullable().optional(),
 				msrp: z.number().min(0).nullable().optional(),
 				sku: z
@@ -149,7 +151,7 @@ export function registerPriceListReadTools(server: McpServer, db: Db) {
 		"supplier_tier_spend",
 		{
 			description:
-				"Spend with suppliers toward their tiers (set_supplier_tiers), in cents, over each one's period (a year from its first month, or rolling 12 months). Each PO line counts once, after discounts and PO credits, from the day its PO was sent: received is what came; on_order what sent POs still wait for, back orders included; spent is both; drafts are unsent. Cancelled POs, lines cut to 0, suggestions, and what a closed PO stopped waiting for don't count. Freight, duty and fees don't count (not_counted). pace: a year's spend extrapolated to its end (null for its first 30 days); rolling: the last 90 days at a yearly rate.",
+				"Spend with suppliers toward their tiers (set_supplier_tiers), in cents, over each one's period (a year from its first month, or rolling 12 months). Each PO line counts once, after discounts and PO credits, from the day its PO was sent: received is what came; on_order what sent POs still wait for, back orders included; spent is both; drafts are unsent, tool sets as the parts sending orders; unpriced counts lines with no price yet (counted as $0). A discount that came with a delivery comes off that delivery only. Cancelled POs, lines cut to 0, suggestions, and what a closed PO stopped waiting for don't count. Freight, duty and fees don't count (not_counted). pace: a year's spend extrapolated to its end (null for its first 30 days); rolling: the last 90 days at a yearly rate.",
 			inputSchema: {
 				supplier: z
 					.string()
@@ -172,7 +174,7 @@ export function registerPriceListTools(server: McpServer, db: Db) {
 		"import_price_list",
 		{
 			description:
-				"Applies a supplier's price list as preview_price_list reports it: every price and part number change, except rows in skip, in one batch, all or none. Nothing else applies: resolve a mismatch by giving the row our sku once checked. Draft lines at the old price move to the new one; prices set by hand stay. tier labels which list it is (e.g. Gold), so its prices can be traced. Returns import_id for undo_price_list_import.",
+				"Applies a supplier's price list as preview_price_list reports it: every price and part number change, except rows in skip, in one batch, all or none. Nothing else applies: resolve a mismatch by giving the row our sku once checked. Draft lines at the old price move to the new one; prices set by hand stay, as does a line whose discount the new price can't carry (draft_lines_kept, with why). tier labels which list it is (e.g. Gold), so its prices can be traced. Returns import_id for undo_price_list_import.",
 			inputSchema: {
 				...listInput,
 				tier: z.string().nullable().optional(),
@@ -197,6 +199,9 @@ export function registerPriceListTools(server: McpServer, db: Db) {
 				import_id: result.importId,
 				changed: result.changed,
 				draft_lines_moved: result.draftLines,
+				...(result.draftLinesKept.length > 0
+					? { draft_lines_kept: result.draftLinesKept }
+					: {}),
 				...brief(result.plan),
 			});
 		},
@@ -206,7 +211,7 @@ export function registerPriceListTools(server: McpServer, db: Db) {
 		"undo_price_list_import",
 		{
 			description:
-				"Puts back the part numbers and prices an import_price_list batch changed, and its draft lines. One changed again since is kept and listed.",
+				"Puts back the part numbers and prices an import_price_list batch changed, and only the draft lines it moved. One changed again since is kept and listed (kept, draftLinesKept with why).",
 			inputSchema: { import_id: z.number().int().positive() },
 			annotations: WRITE,
 		},

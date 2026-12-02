@@ -15,7 +15,8 @@ const listRow = type({
 	supplierSku: "string",
 	"description?": "string | null",
 	cost: "number >= 0 | null",
-	"packSize?": "number.integer > 0 | null",
+	// Text or a bad number is refused by row (rowProblem), so it shows.
+	"packSize?": "number | string | null",
 	"unit?": "string | null",
 	"msrp?": "number >= 0 | null",
 	"sku?": "string | null",

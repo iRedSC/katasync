@@ -1,5 +1,6 @@
 import { FileSpreadsheet, Redo2, Undo2 } from "lucide-react";
 import { useState } from "react";
+import { toast } from "sonner";
 import { Card } from "#/components/page";
 import { PriceListDialog } from "#/components/price-list/import-dialog";
 import { Tip } from "#/components/ui/tooltip";
@@ -7,6 +8,7 @@ import { formatCount, formatDay } from "#/lib/format";
 import { optimism } from "#/lib/optimism";
 import { offerUndo } from "#/lib/undo";
 import { cn } from "#/lib/utils";
+import { describeKept } from "#/purchasing/price-list-plan";
 import {
 	type SupplierDetail,
 	undoSupplierPriceList,
@@ -28,9 +30,15 @@ export function PriceListsCard({ d }: { d: SupplierDetail }) {
 
 	async function redo(importId: number) {
 		setUndoing(importId);
-		await set(importId, false);
+		const r = await set(importId, false);
 		setUndoing(null);
 		setFresh(importId);
+		const stayed = r?.value.draftLinesKept ?? [];
+		if (stayed.length > 0)
+			toast.warning(
+				`${stayed.length} draft ${stayed.length === 1 ? "line" : "lines"} kept their price`,
+				{ description: describeKept(stayed) },
+			);
 	}
 
 	// Undoing a list is undone the same way, so a stray click costs nothing.
@@ -40,9 +48,13 @@ export function PriceListsCard({ d }: { d: SupplierDetail }) {
 		setUndoing(null);
 		if (!r) return;
 		const kept = r.value.kept.length;
+		const stayed = r.value.draftLinesKept;
 		offerUndo(
-			`${tier ?? "List"} prices put back${kept > 0 ? `; ${kept} changed since kept` : ""}`,
+			`${tier ?? "List"} prices put back${kept > 0 ? `; ${kept} changed since kept` : ""}${stayed.length > 0 ? `; ${stayed.length} draft ${stayed.length === 1 ? "line" : "lines"} kept` : ""}`,
 			{
+				...(stayed.length > 0
+					? { tone: "warning" as const, description: describeKept(stayed) }
+					: {}),
 				undo: async () =>
 					(await set(importId, false)) ? "Back in place" : null,
 			},

@@ -10452,6 +10452,99 @@
       },
       "isRLSEnabled": false
     },
+    "public.price_list_draft_lines": {
+      "name": "price_list_draft_lines",
+      "schema": "",
+      "columns": {
+        "import_id": {
+          "name": "import_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "line_id": {
+          "name": "line_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "cost_before": {
+          "name": "cost_before",
+          "type": "numeric(12, 4)",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "cost_after": {
+          "name": "cost_after",
+          "type": "numeric(12, 4)",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "price_list_draft_lines_line_idx": {
+          "name": "price_list_draft_lines_line_idx",
+          "columns": [
+            {
+              "expression": "line_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "price_list_draft_lines_import_id_price_list_imports_id_fk": {
+          "name": "price_list_draft_lines_import_id_price_list_imports_id_fk",
+          "tableFrom": "price_list_draft_lines",
+          "tableTo": "price_list_imports",
+          "columnsFrom": [
+            "import_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "price_list_draft_lines_line_id_purchase_order_lines_id_fk": {
+          "name": "price_list_draft_lines_line_id_purchase_order_lines_id_fk",
+          "tableFrom": "price_list_draft_lines",
+          "tableTo": "purchase_order_lines",
+          "columnsFrom": [
+            "line_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "price_list_draft_lines_import_id_line_id_pk": {
+          "name": "price_list_draft_lines_import_id_line_id_pk",
+          "columns": [
+            "import_id",
+            "line_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "price_list_draft_lines_moved": {
+          "name": "price_list_draft_lines_moved",
+          "value": "\"price_list_draft_lines\".\"cost_before\" is distinct from \"price_list_draft_lines\".\"cost_after\""
+        }
+      },
+      "isRLSEnabled": false
+    },
     "public.price_list_imports": {
       "name": "price_list_imports",
       "schema": "",

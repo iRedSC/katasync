@@ -1,5 +1,6 @@
 import { FileUp } from "lucide-react";
 import { useRef, useState } from "react";
+import { toast } from "sonner";
 import { shake } from "#/components/shake";
 import { Button } from "#/components/ui/button";
 import {
@@ -11,7 +12,11 @@ import {
 import { optimism } from "#/lib/optimism";
 import { offerUndo } from "#/lib/undo";
 import { cn } from "#/lib/utils";
-import type { PriceListPlan, PriceListRow } from "#/purchasing/price-list-plan";
+import {
+	describeKept,
+	type PriceListPlan,
+	type PriceListRow,
+} from "#/purchasing/price-list-plan";
 import {
 	importSupplierPriceList,
 	previewSupplierPriceList,
@@ -143,7 +148,7 @@ export function PriceListDialog({
 				}),
 		});
 		if (!r) return setStep({ ...s, applying: false });
-		const { importId, changed, draftLines } = r.value;
+		const { importId, changed, draftLines, draftLinesKept } = r.value;
 		if (importId === null) {
 			setStep({ ...s, applying: false });
 			return refuse("Nothing left to change");
@@ -151,18 +156,28 @@ export function PriceListDialog({
 		reset(false);
 		onApplied(importId);
 		const list = tier.trim() ? `the ${tier.trim()} list` : "the list";
+		const held = draftLinesKept.length;
 		offerUndo(
-			`${changed} ${changed === 1 ? "price" : "prices"} from ${list}${draftLines > 0 ? `, ${draftLines} draft ${draftLines === 1 ? "line" : "lines"} moved` : ""}`,
+			`${changed} ${changed === 1 ? "price" : "prices"} from ${list}${draftLines > 0 ? `, ${draftLines} draft ${draftLines === 1 ? "line" : "lines"} moved` : ""}${held > 0 ? `, ${held} kept` : ""}`,
 			{
-				tone: "success",
+				tone: held > 0 ? "warning" : "success",
+				...(held > 0 ? { description: describeKept(draftLinesKept) } : {}),
 				undo: async () => {
 					const back = await optimism.change({
 						send: () =>
 							undoSupplierPriceList({ data: { importId, undone: true } }),
 					});
 					if (!back) return null;
-					return back.value.kept.length > 0
-						? `Put back; ${back.value.kept.length} changed since kept`
+					const { kept, draftLinesKept: stayed } = back.value;
+					if (stayed.length > 0) {
+						toast.warning(
+							`Put back; ${stayed.length} draft ${stayed.length === 1 ? "line" : "lines"} kept`,
+							{ description: describeKept(stayed) },
+						);
+						return null;
+					}
+					return kept.length > 0
+						? `Put back; ${kept.length} changed since kept`
 						: "Put back";
 				},
 			},

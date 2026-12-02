@@ -45,4 +45,14 @@ describe("price list columns", () => {
 		expect(readSheet("Part,Price")).toBeNull();
 		expect(money("call")).toBeNull();
 	});
+
+	it("reads pack sizes with their unit, and keeps what it can't read to be refused", () => {
+		const sheet = readSheet(
+			"Part,Price,Pack\nA,1,12 EA\nB,1,CS/12\nC,1,0\nD,1,1.5\nE,1,a dozen\nF,1,",
+		);
+		if (!sheet) throw new Error("no sheet");
+		expect(
+			rowsOf(sheet, guessMapping(sheet.headers)).map((r) => r.packSize),
+		).toEqual([12, 12, 0, 1.5, "a dozen", null]);
+	});
 });

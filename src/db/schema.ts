@@ -2449,6 +2449,34 @@ export const priceListChanges = pgTable(
 	],
 );
 
+// A draft line an import moved to the new price, at the price it had and
+// the one it was given, so undoing the import moves back only these, and
+// only while each is still at that price.
+export const priceListDraftLines = pgTable(
+	"price_list_draft_lines",
+	{
+		importId: integer()
+			.notNull()
+			.references(() => priceListImports.id, { onDelete: "cascade" }),
+		// Taken off the draft, it has nothing to move back.
+		lineId: integer()
+			.notNull()
+			.references((): AnyPgColumn => purchaseOrderLines.id, {
+				onDelete: "cascade",
+			}),
+		costBefore: numeric({ precision: 12, scale: 4, mode: "number" }),
+		costAfter: numeric({ precision: 12, scale: 4, mode: "number" }),
+	},
+	(t) => [
+		primaryKey({ columns: [t.importId, t.lineId] }),
+		index("price_list_draft_lines_line_idx").on(t.lineId),
+		check(
+			"price_list_draft_lines_moved",
+			sql`${t.costBefore} is distinct from ${t.costAfter}`,
+		),
+	],
+);
+
 // suggested: today's reorder suggestion, opened to look at. It follows the
 // suggestion until its first change makes it a draft.
 // draft: still being edited; not on order yet.

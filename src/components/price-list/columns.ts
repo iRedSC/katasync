@@ -76,6 +76,26 @@ export function money(raw: string | undefined): number | null {
 	return Number.isFinite(n) ? n : null;
 }
 
+const PACKS = "CS|CASE|BX|BOX|PK|PACK|BG|BAG|CT|CTN|CARTON";
+const COUNTS = "EA|EACH|PC|PCS|CT|COUNT|PK|PACK";
+// "12 EA", "12/CS", "CS/12", "Case of 12": a pack size with its unit.
+const PACK_WITH_UNIT = new RegExp(
+	`^(?:(\\d+)\\s*(?:${COUNTS})|(\\d+)\\s*\\/\\s*(?:${PACKS})|(?:${PACKS})\\s*(?:\\/|of)\\s*(\\d+))$`,
+	"i",
+);
+
+// A pack size cell: the number, read from the forms above too; blank is
+// none. Anything else stays text, and a number like 0 or 1.5 stays as it
+// is, so the row is refused rather than read as giving no pack size.
+export function packSizeOf(raw: string | null): number | string | null {
+	if (raw === null) return null;
+	const n = money(raw);
+	if (n !== null) return n;
+	const m = PACK_WITH_UNIT.exec(raw.trim());
+	const digits = m?.slice(1).find((d) => d !== undefined);
+	return digits === undefined ? raw : Number(digits);
+}
+
 // The rows the mapping makes. Rows with no part number are left out, as
 // headings and blank lines in a list are.
 export function rowsOf(sheet: Sheet, m: Mapping): PriceListRow[] {
@@ -87,14 +107,12 @@ export function rowsOf(sheet: Sheet, m: Mapping): PriceListRow[] {
 	return sheet.rows.flatMap((r) => {
 		const supplierSku = cell(r, "supplierSku");
 		if (!supplierSku) return [];
-		const pack = money(cell(r, "packSize") ?? undefined);
 		return [
 			{
 				supplierSku,
 				cost: money(cell(r, "cost") ?? undefined),
 				description: cell(r, "description"),
-				packSize:
-					pack !== null && Number.isInteger(pack) && pack > 0 ? pack : null,
+				packSize: packSizeOf(cell(r, "packSize")),
 				unit: cell(r, "unit"),
 				msrp: money(cell(r, "msrp") ?? undefined),
 				sku: cell(r, "sku"),

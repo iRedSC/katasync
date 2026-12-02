@@ -156,6 +156,22 @@ describe("planPriceList", () => {
 		expect(planCounts(plan)).toMatchObject({ invalid: 2, duplicate: 2 });
 	});
 
+	it("refuses a pack size it can't read, rather than pricing the wrong unit", () => {
+		// A case price on a list, against an EACH offer.
+		const each = () => [offer("X", { supplierSku: "X" })];
+		for (const packSize of ["12 EA", 0, 1.5])
+			expect(
+				planPriceList({
+					rows: [row("X", 120, { packSize })],
+					offers: each(),
+					elsewhere: [],
+				}).rows[0],
+			).toMatchObject({
+				kind: "invalid",
+				why: `Pack size can't be ${typeof packSize === "string" ? `"${packSize}"` : packSize}`,
+			});
+	});
+
 	it("refuses two rows for one product", () => {
 		const plan = planPriceList({
 			rows: [row("P1", 1), row("P1-ALT", 2, { sku: "OURS" })],
