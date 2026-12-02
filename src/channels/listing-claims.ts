@@ -2,6 +2,7 @@ import { eq, inArray } from "drizzle-orm";
 import type { Db } from "#/db/client";
 import { listings, products } from "#/db/schema";
 import { LedgerError } from "#/inventory/ledger";
+import { noSkuChange } from "./listing-sku";
 
 // Listings locked until the transaction ends, with what they are now. Only
 // lockListings makes one, so what was checked on them still holds when
@@ -80,9 +81,10 @@ export async function mapListings(
 				`FBA listing ${fba.externalId} can't sell bundle ${product.sku}; Amazon needs physical units`,
 			);
 	}
+	// A SKU change waiting on the listing was about the product it leaves.
 	const written = await tx
 		.update(listings)
-		.set({ productId })
+		.set({ productId, ...noSkuChange })
 		.where(
 			inArray(
 				listings.id,

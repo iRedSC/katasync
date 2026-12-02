@@ -11,6 +11,7 @@ import {
 } from "#/products/archive";
 import { ProductError, updateProductDetails } from "#/products/details";
 import { setProductKind } from "#/products/kind";
+import { renameProductSku } from "#/products/sku";
 import { pushProductsNow } from "#/stock-push/on-change";
 import type { StorePush } from "#/stock-push/push";
 import { ourLocation, productBySku } from "./lookups";
@@ -61,6 +62,26 @@ export function registerProductTools(server: McpServer, db: Db) {
 					heightIn: input.height_in,
 				}),
 			);
+		},
+	);
+
+	server.registerTool(
+		"rename_product_sku",
+		{
+			description:
+				"Changes a product's SKU, keeping its id and all its history, stock, listings, POs, and supplier terms. The old SKU becomes an alias (unless only capitals changed), so orders, listings, syncs, and imports using it still find the product. Refused when another product has new_sku in any capitals, archived or not, or as an alias. Its listings whose channel SKU now names it stop waiting in listing_sku_changes. Channels keep their own SKUs. Undo by renaming back; the SKU left behind then stays an alias.",
+			inputSchema: { sku: z.string(), new_sku: z.string().min(1) },
+			annotations: { ...WRITE, idempotentHint: true },
+		},
+		async ({ sku, new_sku }) => {
+			const product = await productBySku(db, sku);
+			const r = await renameProductSku(db, product.id, new_sku);
+			return json({
+				sku: r.sku,
+				was: r.was,
+				alias_added: r.aliasAdded,
+				aliases_dropped: r.aliasesDropped,
+			});
 		},
 	);
 

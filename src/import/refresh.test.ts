@@ -219,6 +219,27 @@ test("fills in and changes details by SKU, never blanks one, and adds what's new
 	expect(result.untouched).toEqual(["OURS"]);
 });
 
+test("refreshes a product renamed here by its old SKU, never adding it again", async () => {
+	const a = await createProduct(db, "CAN-H9200", "simple");
+	await db
+		.insert(schema.productAliases)
+		.values({ alias: "H9200", productId: a });
+	const result = await refreshFromSumtracker(
+		db,
+		plan({
+			products: [item("H9200", { name: "Adapter", barcode: "123" })],
+			openingStock: [{ sku: "H9200", quantity: 4 }],
+			shelves: [{ sku: "H9200", inStock: 4, booked: 0, closeAt: 2 }],
+		}),
+		options,
+	);
+	expect(result).toMatchObject({ added: [], updated: 1, untouched: [] });
+	const all = await db.select().from(schema.products);
+	expect(all).toMatchObject([
+		{ id: a, sku: "CAN-H9200", name: "Adapter", barcode: "123", closeAt: 2 },
+	]);
+});
+
 test("refuses a product whose kind changed, and changes nothing", async () => {
 	const a = await createProduct(db, "A", "simple");
 	await postMovements(db, {
