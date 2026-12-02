@@ -1,5 +1,5 @@
 import { eq } from "drizzle-orm";
-import { beforeEach, describe, expect, test } from "vitest";
+import { beforeEach, describe, expect, test, vi } from "vitest";
 import { audited } from "#/audit/audited-db";
 import { runAs } from "#/audit/context";
 import { systemActor } from "#/auth/actor";
@@ -7,6 +7,7 @@ import type { Db } from "#/db/client";
 import { auditEvents } from "#/db/identity-schema";
 import * as schema from "#/db/schema";
 import { createProduct, createTestDb } from "#/test/db";
+import { syncEbay } from "./ebay";
 import {
 	amazonListingOf,
 	ChannelRefusal,
@@ -17,6 +18,7 @@ import {
 import { busy, fakeRemotes, noHold } from "./listing-remote.fixtures";
 import { resyncListing } from "./listing-resync";
 import { pushListingSku, skuSetByKatasync } from "./listing-sku-push";
+import { settleSentByItem } from "./listing-sku-taken";
 import { type ChannelListing, mapListing, syncListings } from "./listings";
 
 let db: Db;
@@ -321,5 +323,97 @@ describe("channel calls", () => {
 			fulfillment: "fba",
 			status: "Active",
 		});
+	});
+});
+
+// eBay keys a listing by its SKU, so after it takes CAN-H9300 -> CAN-H9100
+// the old key is gone there; with the answer lost, only the item the change
+// went to shows that it took.
+describe("an eBay SKU change whose answer was lost", () => {
+	async function lost() {
+		const id = await listed("ebay", "CAN-H9300", "CAN-H9300");
+		fake.fail.lost = new Error("fetch failed");
+		await expect(push(id, "CAN-H9100")).rejects.toThrow(/re-sync the listing/);
+		expect(await changes()).toMatchObject([
+			{ state: "sent", itemId: "item:CAN-H9300" },
+		]);
+		return id;
+	}
+
+	test("a re-sync finds it by its item and moves the listing, keeping its product", async () => {
+		const id = await lost();
+		const r = await resyncListing(db, id, {
+			remotes: fake.remotes,
+			hold: noHold,
+		});
+		const moved = await byExternalId("ebay", "CAN-H9100");
+		expect(r).toMatchObject({ listingId: moved.id, outcome: "updated" });
+		expect(r.changes).toContainEqual({
+			field: "sku",
+			was: "CAN-H9300",
+			now: "CAN-H9100",
+		});
+		expect(moved).toMatchObject({
+			productId: adapter,
+			goneAt: null,
+			skuChangedAt: null,
+		});
+		expect((await byExternalId("ebay", "CAN-H9300")).goneAt).not.toBeNull();
+		expect(await changes()).toMatchObject([
+			{ state: "confirmed", toExternalId: "CAN-H9100" },
+		]);
+	});
+
+	test("the next eBay sync settles it before the new key can match elsewhere", async () => {
+		await lost();
+		// What the new SKU would be matched to as a listing of its own.
+		await createProduct(db, "CAN-H9100", "simple");
+		const items = await fake.remotes.ebay.items?.();
+		const active = [...(items ?? [])]
+			.map(
+				([id, sku]) =>
+					`<Item><ItemID>${id}</ItemID><Title>NyCor</Title><SKU>${sku}</SKU></Item>`,
+			)
+			.join("");
+		vi.stubEnv("EBAY_CLIENT_ID", "id");
+		vi.stubEnv("EBAY_CLIENT_SECRET", "secret");
+		vi.stubEnv("EBAY_REFRESH_TOKEN", "token");
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (url: string) => {
+				if (url.includes("/oauth2/token"))
+					return Response.json({ access_token: "t", expires_in: 7200 });
+				if (url.includes("/ws/api.dll"))
+					return new Response(
+						`<GetMyeBaySellingResponse><Ack>Success</Ack><ActiveList><ItemArray>${active}</ItemArray><PaginationResult><TotalNumberOfPages>1</TotalNumberOfPages></PaginationResult></ActiveList></GetMyeBaySellingResponse>`,
+					);
+				return Response.json({ orders: [] });
+			}),
+		);
+		await syncEbay(db, { listings: (work) => work() });
+		expect(await byExternalId("ebay", "CAN-H9100")).toMatchObject({
+			productId: adapter,
+			skuChangedAt: null,
+		});
+		expect(await changes()).toMatchObject([{ state: "confirmed" }]);
+	});
+
+	test("one whose item still shows the old SKU was refused", async () => {
+		const id = await lost();
+		await settleSentByItem(
+			db,
+			stores.ebay,
+			new Map([["item:CAN-H9300", "CAN-H9300"]]),
+		);
+		expect(await changes()).toMatchObject([
+			{ state: "refused", error: "eBay still shows CAN-H9300" },
+		]);
+		expect((await byExternalId("ebay", "CAN-H9300")).id).toBe(id);
+	});
+
+	test("an item eBay no longer lists says neither, so it stays sent", async () => {
+		await lost();
+		await settleSentByItem(db, stores.ebay, new Map());
+		expect(await changes()).toMatchObject([{ state: "sent" }]);
 	});
 });

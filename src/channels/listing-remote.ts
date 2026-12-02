@@ -2,7 +2,7 @@ import { type } from "arktype";
 import { XMLParser } from "fast-xml-parser";
 import { ebayStockPage, trading } from "#/stock-push/channels/ebay";
 import { MARKETPLACE_US, spApi } from "./amazon-api";
-import { activeListings } from "./ebay";
+import { activeListings, type EbayItemSkus } from "./ebay";
 import { type ChannelListing, cleanTitle } from "./listings";
 import { shopifyQuery, userErrors } from "./shopify/client";
 import { AMAZON_SKU_FIXED } from "./sku-support";
@@ -29,16 +29,23 @@ export type ListingRemote = {
 		externalSku: string | null;
 	}): Promise<RemoteListing | null>;
 	// Changes the listing's SKU on the channel. Resolves only once the channel
-	// has taken it, with the external ID the listing goes by after.
+	// has taken it, with the external ID the listing goes by after. A channel
+	// that keys listings by SKU (eBay) first awaits noteItem with the ID of
+	// the item it changes, which keeps through the change, so a change whose
+	// answer is lost can be found again (items).
 	changeSku:
 		| {
 				can: true;
 				change(
 					l: { externalId: string; externalSku: string | null },
 					sku: string,
+					noteItem: (itemId: string) => Promise<void>,
 				): Promise<{ externalId: string }>;
 		  }
 		| { can: false; why: string };
+	// Each item's own SKU by the ID noteItem gave; only on a channel that
+	// gives one.
+	items?: () => Promise<EbayItemSkus>;
 };
 
 export type ListingRemotes = Record<
@@ -207,14 +214,15 @@ export const ebayRemote: ListingRemote = {
 	// GetMyeBaySelling has no lookup by SKU, so this reads every active
 	// listing, as a sync does, and keeps the one asked for.
 	async fetch({ externalId }) {
-		const listing = (await activeListings()).find(
+		const listing = (await activeListings()).listings.find(
 			(l) => l.externalId === externalId,
 		);
 		return listing ? { listing, imageUrl: null } : null;
 	},
+	items: async () => (await activeListings()).items,
 	changeSku: {
 		can: true,
-		async change({ externalId }, sku) {
+		async change({ externalId }, sku, noteItem) {
 			const { places, blind } = await ebayPlaces();
 			if (blind.has(externalId))
 				throw new ChannelRefusal(
@@ -232,6 +240,7 @@ export const ebayRemote: ListingRemote = {
 				throw new ChannelRefusal(
 					`It's on ${items.length} eBay items; change it on eBay so they stay together`,
 				);
+			await noteItem(items[0].itemId);
 			const error = ebayRevisionError(
 				await trading(
 					"ReviseFixedPriceItem",

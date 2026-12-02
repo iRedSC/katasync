@@ -1,14 +1,19 @@
-import { eq, sql } from "drizzle-orm";
+import { and, eq, isNotNull, sql } from "drizzle-orm";
 import type { Db } from "#/db/client";
-import { listings, products, stores } from "#/db/schema";
+import { listingSkuPushes, listings, products, stores } from "#/db/schema";
 import { LedgerError } from "#/inventory/ledger";
 import { applyListingsToOrders } from "#/orders/remap";
-import { type ListingRemotes, listingRemotes } from "./listing-remote";
+import {
+	type ListingRemote,
+	type ListingRemotes,
+	listingRemotes,
+} from "./listing-remote";
 import {
 	type ChannelHold,
 	holdSync,
 	settleSentSkuChanges,
 } from "./listing-sku-push";
+import { settleSentByItem } from "./listing-sku-taken";
 import { fillProductImages, matchListings, syncListings } from "./listings";
 import { stockLocations } from "./stores";
 
@@ -40,7 +45,8 @@ export type FieldChange = {
 };
 
 export type Resynced = {
-	// The listing now: a new ID after a replace.
+	// The listing now: a new ID after a replace, or after finding that eBay
+	// took a SKU change whose answer was lost (a new SKU is a new key there).
 	listingId: number;
 	outcome: "current" | "updated" | "gone" | "replaced";
 	changes: FieldChange[];
@@ -80,6 +86,39 @@ export function changedFields(was: Snapshot, now: Snapshot): FieldChange[] {
 	});
 }
 
+// An eBay SKU change whose answer was lost leaves the listing under its old
+// key, which eBay dropped if it took the change. The item the change went
+// to shows which, and the listing moves to the new key if it did.
+async function followLostSkuChange<
+	L extends { id: number; storeId: number; externalId: string },
+>(db: Db, l: L, remote: ListingRemote): Promise<L> {
+	if (!remote.items) return l;
+	const [lost] = await db
+		.select({ id: listingSkuPushes.id })
+		.from(listingSkuPushes)
+		.where(
+			and(
+				eq(listingSkuPushes.listingId, l.id),
+				eq(listingSkuPushes.state, "sent"),
+				isNotNull(listingSkuPushes.itemId),
+			),
+		)
+		.limit(1);
+	if (!lost) return l;
+	const moved = (
+		await settleSentByItem(db, l.storeId, await remote.items())
+	).get(l.id);
+	if (moved === undefined) return l;
+	const [now] = await db
+		.select({
+			externalId: listings.externalId,
+			externalSku: listings.externalSku,
+		})
+		.from(listings)
+		.where(eq(listings.id, moved));
+	return { ...l, id: moved, ...now };
+}
+
 export async function resyncListing(
 	db: Db,
 	listingId: number,
@@ -106,31 +145,32 @@ export async function resyncListing(
 	if (!l) throw new LedgerError(`No listing ${listingId}`);
 
 	const done = await hold(l.channel, async () => {
-		const fresh = await remotes[l.channel].fetch(l);
 		const before = await snapshot(db, l.id);
+		const at = await followLostSkuChange(db, l, remotes[l.channel]);
+		const fresh = await remotes[l.channel].fetch(at);
 		if (!fresh) {
 			if (replace)
 				throw new LedgerError(
-					`${l.title} isn't on ${l.store} any more, so there's nothing to import; delete it instead`,
+					`${at.title} isn't on ${at.store} any more, so there's nothing to import; delete it instead`,
 				);
 			await db
 				.update(listings)
 				.set({ goneAt: sql`coalesce(${listings.goneAt}, now())` })
-				.where(eq(listings.id, l.id));
+				.where(eq(listings.id, at.id));
 			return {
-				listingId: l.id,
+				listingId: at.id,
 				outcome: "gone" as const,
-				changes: changedFields(before, await snapshot(db, l.id)),
+				changes: changedFields(before, await snapshot(db, at.id)),
 				problems: [],
 			};
 		}
-		if (fresh.listing.externalId !== l.externalId)
+		if (fresh.listing.externalId !== at.externalId)
 			throw new Error(
-				`${l.store} answered with listing ${fresh.listing.externalId} for ${l.externalId}`,
+				`${at.store} answered with listing ${fresh.listing.externalId} for ${at.externalId}`,
 			);
-		await settleSentSkuChanges(db, l, fresh.listing.externalSku);
+		await settleSentSkuChanges(db, at, fresh.listing.externalSku);
 
-		let now = l.id;
+		let now = at.id;
 		if (replace)
 			now = await db.transaction(async (tx) => {
 				// Read under lock now, not before the channel was asked: a relink
@@ -143,31 +183,31 @@ export async function resyncListing(
 						skuChangedFrom: listings.skuChangedFrom,
 					})
 					.from(listings)
-					.where(eq(listings.id, l.id))
+					.where(eq(listings.id, at.id))
 					.for("update");
 				if (!kept)
 					throw new LedgerError(
-						`${l.title} was deleted meanwhile; nothing to replace`,
+						`${at.title} was deleted meanwhile; nothing to replace`,
 					);
-				await tx.delete(listings).where(eq(listings.id, l.id));
+				await tx.delete(listings).where(eq(listings.id, at.id));
 				// The new row starts as the old one stood, SKU and product and any
 				// SKU change waiting, so the sync below takes it to the channel's
 				// SKU by a sync's rules: never unmatched by a new SKU.
 				const { details: _, ...listing } = fresh.listing;
 				const [row] = await tx
 					.insert(listings)
-					.values({ ...listing, ...kept, storeId: l.storeId })
+					.values({ ...listing, ...kept, storeId: at.storeId })
 					.returning({ id: listings.id });
 				return row.id;
 			});
 		// For a replace this takes the new SKU and the channel's details, and
 		// unmatches it as a pass would if its product was archived or it
 		// can't sell a bundle.
-		await syncListings(db, l.storeId, [fresh.listing]);
+		await syncListings(db, at.storeId, [fresh.listing]);
 		const matched = await matchListings(db);
 		if (fresh.imageUrl)
-			await fillProductImages(db, l.storeId, [
-				{ externalId: l.externalId, imageUrl: fresh.imageUrl },
+			await fillProductImages(db, at.storeId, [
+				{ externalId: at.externalId, imageUrl: fresh.imageUrl },
 			]);
 		const caughtUp = await applyListingsToOrders(
 			db,
