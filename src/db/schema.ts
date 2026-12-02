@@ -26,6 +26,7 @@ import type { Condition } from "#/inbox/rules";
 import type { VoicemailState } from "#/inbox/voicemail-model";
 import type { Standing } from "#/markets/standing";
 import type { ReturnLabel, SafetClaim } from "#/orders/return-evidence";
+import type { MergeJournal, MergeSummary } from "#/products/merge/types";
 import type { Applied, Proposal } from "#/purchasing/inbox/ai-filing-shapes";
 import type { Statement } from "#/reports/statements/types";
 
@@ -180,6 +181,11 @@ export const products = pgTable(
 		wholeSetOfId: integer().references((): AnyPgColumn => products.id, {
 			onDelete: "set null",
 		}),
+		// Set once it was merged into another product (src/products/merge):
+		// it's archived, its SKU is that product's alias, and stock posted to
+		// it lands there. Always the end of the chain, never a product that
+		// was merged itself.
+		mergedIntoId: integer().references((): AnyPgColumn => products.id),
 		createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
 	},
 	(t) => [
@@ -226,6 +232,11 @@ export const products = pgTable(
 			sql`${t.unitCostUpdatedAt} is null or ${t.unitCost} is not null`,
 		),
 		check(
+			"products_merged_is_archived",
+			sql`${t.mergedIntoId} is null or (${t.archivedAt} is not null and ${t.mergedIntoId} <> ${t.id})`,
+		),
+		index("products_merged_into_idx").on(t.mergedIntoId),
+		check(
 			"products_stock_range",
 			sql`(${t.minStock} is null and ${t.maxStock} is null) or (${t.minStock} is not null and ${t.maxStock} is not null and ${t.minStock} >= 0 and ${t.maxStock} > ${t.minStock})`,
 		),
@@ -270,6 +281,38 @@ export const productComponents = pgTable(
 	],
 );
 
+// One product merged into another (src/products/merge): what the source
+// had moved to the target, and the source archived, pointing at it.
+// `journal` is every change in the order made, so undoing replays it
+// backwards; `summary` is what the merge reported. `batchId` is the ledger
+// batch that moved the source's stock, if it had any.
+export const productMerges = pgTable(
+	"product_merges",
+	{
+		id: integer().primaryKey().generatedAlwaysAsIdentity(),
+		sourceId: integer()
+			.notNull()
+			.references(() => products.id),
+		targetId: integer()
+			.notNull()
+			.references(() => products.id),
+		// The source's SKU before the merge freed it to be the target's alias.
+		sourceSku: text().notNull(),
+		summary: jsonb().$type<MergeSummary>().notNull(),
+		journal: jsonb().$type<MergeJournal>().notNull(),
+		batchId: uuid(),
+		mergedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+		undoneAt: timestamp({ withTimezone: true }),
+	},
+	(t) => [
+		check("product_merges_two", sql`${t.sourceId} <> ${t.targetId}`),
+		uniqueIndex("product_merges_one_live")
+			.on(t.sourceId)
+			.where(sql`${t.undoneAt} is null`),
+		index("product_merges_target_idx").on(t.targetId),
+	],
+);
+
 export const movementReason = pgEnum("movement_reason", [
 	"receipt",
 	"sale",
@@ -289,6 +332,9 @@ export const movementReason = pgEnum("movement_reason", [
 	// Not a count, so never a count variance.
 	"product_move_out",
 	"product_move_in",
+	// A merged product's stock moving onto the product it was merged into
+	// (src/products/merge): neither sold nor lost.
+	"merge",
 ]);
 
 // Append-only. A trigger in the migrations rejects UPDATE and DELETE; fix
@@ -379,6 +425,7 @@ export const costEntryKind = pgEnum("cost_entry_kind", [
 	"kit_build",
 	"kit_break",
 	"undo",
+	"merge",
 ]);
 
 // Append-only history of every product's average cost (src/inventory/

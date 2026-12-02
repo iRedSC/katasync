@@ -2,8 +2,8 @@ import { and, eq, ne } from "drizzle-orm";
 import type { Db } from "#/db/client";
 import { products } from "#/db/schema";
 import { setCost } from "#/inventory/valuation";
-import { assertLabelFree } from "./groups";
 import { ProductError } from "./errors";
+import { assertLabelFree } from "./groups";
 import { imageAddress } from "./image";
 
 export { ProductError };

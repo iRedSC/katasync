@@ -25,6 +25,11 @@ import {
 	VariantField,
 } from "#/components/product-page/details-card";
 import { ListingsCard } from "#/components/product-page/listings-card";
+import {
+	MergeButton,
+	MergedBadge,
+	UnmergeButton,
+} from "#/components/product-page/merge";
 import { MoveToProductDialog } from "#/components/product-page/move-to-product-dialog";
 import { limits, PartsCard } from "#/components/product-page/parts-card";
 import { ProductPhoto, RefreshButton } from "#/components/product-page/photo";
@@ -226,17 +231,28 @@ function ProductPage() {
 					{p.kind === "kit" && (
 						<Badge tone="info">{d.wholeOf ? "Whole set" : "Kit"}</Badge>
 					)}
-					{p.archivedAt && <ArchivedBadge />}
+					{d.merged ? (
+						<MergedBadge merged={d.merged} />
+					) : (
+						p.archivedAt && <ArchivedBadge />
+					)}
 				</span>
 			}
 			actions={
 				<>
-					{p.archivedAt && d.deletable && <DeleteButton sku={p.sku} />}
-					<RefreshButton p={p} />
-					{p.archivedAt ? (
-						<RestoreButton productId={p.id} sku={p.sku} />
+					{!d.merged && <RefreshButton p={p} />}
+					{d.merged ? (
+						<UnmergeButton merged={d.merged} />
+					) : p.archivedAt ? (
+						<>
+							{d.deletable && <DeleteButton sku={p.sku} />}
+							<RestoreButton productId={p.id} sku={p.sku} />
+						</>
 					) : (
-						<ArchiveButton productId={p.id} sku={p.sku} />
+						<>
+							<MergeButton d={d} />
+							<ArchiveButton productId={p.id} sku={p.sku} />
+						</>
 					)}
 					{canCount && (
 						<Button onClick={() => setCounting(true)}>

@@ -173,6 +173,10 @@ export async function archiveProduct(db: Db, sku: string) {
 export async function restoreProduct(db: Db, sku: string) {
 	return db.transaction(async (tx) => {
 		const product = await productNamed(tx, sku);
+		if (product.mergedIntoId !== null)
+			throw new ProductError(
+				`Can't restore ${product.sku}: it was merged into another product; unmerge it instead`,
+			);
 		const archivedParts = await tx
 			.select({ sku: products.sku })
 			.from(productComponents)

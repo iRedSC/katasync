@@ -16,10 +16,13 @@ import {
 	renameVariantGroup,
 	setVariantGroups,
 } from "#/products/groups";
+import {
 	createProductPhotoLink,
 	MAX_PRODUCT_PHOTO_BYTES,
 } from "#/products/image";
 import { setProductKind } from "#/products/kind";
+import { mergeProducts } from "#/products/merge/merge";
+import { liveMergeOf, undoMerge } from "#/products/merge/undo";
 import { refreshProducts } from "#/products/refresh";
 import { renameProductSku } from "#/products/sku";
 import { pushProductsNow } from "#/stock-push/on-change";
@@ -306,6 +309,56 @@ export function registerProductTools(server: McpServer, db: Db) {
 			annotations: { ...WRITE, idempotentHint: true },
 		},
 		async ({ sku }) => json(await restoreProduct(db, sku)),
+	);
+
+	server.registerTool(
+		"merge_products",
+		{
+			description:
+				"Merges source into target, e.g. a duplicate SKU, or an empty product a sync made from a listing whose SKU was fixed. Everything the source has moves to the target: listings, orders, POs, supplier terms, aliases, transfers, repairs, refurbs, its place in kits and tool sets. Its stock adds to the target's, shelf by shelf, at its average cost. The target's blank details (catalog, barcode, weight, size, variant group, stock range) are filled from it. Where both have something there can be only one of, quantities add up and settings keep the target's, the source's listed in conflicts as dropped. The source is archived pointing at the target, and its SKU becomes the target's alias, so old orders and imports find the target. Refused, saying why, for different kinds, kits or tool sets with different parts, refurbished one-offs, whole sets, stock promised to orders or in transit, or a sent PO with both. dry_run true changes nothing and returns exactly what applying would: show it to the user before applying. unmerge_products undoes it.",
+			inputSchema: {
+				source: z.string().describe("SKU that goes away"),
+				target: z.string().describe("SKU that stays"),
+				dry_run: z.boolean(),
+			},
+			annotations: WRITE,
+		},
+		async ({ source, target, dry_run }) => {
+			const merged = await mergeProducts(db, {
+				source,
+				target,
+				dryRun: dry_run,
+			});
+			if (dry_run) return json(merged);
+			return json({
+				...merged,
+				pushProblems: pushProblems(
+					await pushProductsNow(db, [merged.target.id]),
+				),
+			});
+		},
+	);
+
+	server.registerTool(
+		"unmerge_products",
+		{
+			description:
+				"Undoes merge_products: what moved goes back, what was dropped comes back, quantities added come off, and the source gets its SKU, details, and stock back. Anything changed since stays as it is now and is listed in problems. A target merged on since must be unmerged first.",
+			inputSchema: {
+				sku: z.string().describe("The source's SKU, as it was before merging"),
+			},
+			annotations: WRITE,
+		},
+		async ({ sku }) => {
+			const { productIds, ...undone } = await undoMerge(
+				db,
+				await liveMergeOf(db, sku),
+			);
+			return json({
+				...undone,
+				pushProblems: pushProblems(await pushProductsNow(db, productIds)),
+			});
+		},
 	);
 
 	server.registerTool(

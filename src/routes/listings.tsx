@@ -14,14 +14,13 @@ import { optimism, optimistic } from "#/lib/optimism";
 import { offerUndo } from "#/lib/undo";
 import { cn } from "#/lib/utils";
 import { listUnmatchedItems } from "#/server/catalog";
+import { listDisagreements } from "#/server/catalog/listing-fixes";
 import {
 	getSkuChanges,
 	reopenListingSkuChange,
 	resolveListingSkuChange,
 	type SettledSkuChange,
 } from "#/server/catalog/sku-changes";
-
-import { listDisagreements } from "#/server/catalog/listing-fixes";
 
 type View = "unmatched" | "disagree";
 

@@ -18,7 +18,7 @@ export type CostLine = {
 	productId: number;
 	kind: Extract<
 		Kind,
-		"receipt" | "return" | "kit_build" | "kit_break" | "undo"
+		"receipt" | "return" | "kit_build" | "kit_break" | "undo" | "merge"
 	>;
 	units: number;
 	value: number | null;

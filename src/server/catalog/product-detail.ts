@@ -1,6 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { type } from "arktype";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { listingDisagreements } from "#/channels/listing-checks";
 import { listingSold } from "#/channels/listing-edits";
 import { sellerListingUrl } from "#/channels/listing-urls";
@@ -13,6 +13,7 @@ import {
 	productAliases,
 	productComponents,
 	productGroups,
+	productMerges,
 	products,
 	shelfTargets,
 	stockLevels,
@@ -287,7 +288,23 @@ export const getProductDetail = createServerFn({ method: "GET" })
 			// No history at all, so it can be deleted outright
 			// (src/products/archive.ts).
 			deletable: pastUse !== null && pastUse.size === 0,
+			// What it was merged into, and the merge to undo (src/products/merge).
+			merged: product.mergedIntoId === null ? null : await mergeOf(product.id),
 		};
 	});
+
+async function mergeOf(productId: number) {
+	const [merge] = await getDb()
+		.select({ id: productMerges.id, into: products.sku })
+		.from(productMerges)
+		.innerJoin(products, eq(products.id, productMerges.targetId))
+		.where(
+			and(
+				eq(productMerges.sourceId, productId),
+				isNull(productMerges.undoneAt),
+			),
+		);
+	return merge ?? null;
+}
 
 export type ProductDetail = Awaited<ReturnType<typeof getProductDetail>>;
