@@ -6,6 +6,7 @@ import * as schema from "#/db/schema";
 import { createProduct, createTestDb } from "#/test/db";
 import { updateProductDetails } from "./details";
 import { renameVariantGroup, setVariantGroups } from "./groups";
+import { mergeProducts } from "./merge/merge";
 
 let db: Db;
 let h9100: number;
@@ -83,6 +84,34 @@ describe("variant groups", () => {
 			group: NYCOR,
 			label: "H9400",
 		});
+	});
+
+	test("one call naming a new group in two capitals makes one group", async () => {
+		const results = await setVariantGroups(db, [
+			{ productId: h9100, group: "New Family", variantName: "Red" },
+			{ productId: h9200, group: " new family", variantName: "Blue" },
+		]);
+		expect(await groups()).toMatchObject([{ name: "New Family" }]);
+		expect(results.map((r) => r.after?.group)).toEqual([
+			"New Family",
+			"New Family",
+		]);
+		// And its labels are checked as one group's.
+		await expect(
+			setVariantGroups(db, [
+				{ productId: h9300, group: "OTHER", variantName: "Red" },
+				{ productId: h9100, group: "other", variantName: "red" },
+			]),
+		).rejects.toThrow("OTHER already has a variant called red");
+	});
+
+	test("the database holds one group per name in any capitals", async () => {
+		await groupAll();
+		await expect(
+			db
+				.insert(schema.productGroups)
+				.values({ name: ` ${NYCOR.toUpperCase()}` }),
+		).rejects.toThrow();
 	});
 
 	test("no two variants of a group share a label, in any capitals", async () => {
@@ -181,7 +210,7 @@ describe("variant groups", () => {
 		expect((await groups()).map((g) => g.name)).toEqual(["New"]);
 	});
 
-	test("an archived product can leave a group but not join one", async () => {
+	test("an archived product can leave a group and be put back, but not join one", async () => {
 		await groupAll();
 		await db
 			.update(schema.products)
@@ -194,8 +223,45 @@ describe("variant groups", () => {
 		await setVariantGroups(db, [
 			{ productId: h9200, group: NYCOR, variantName: "Old H9200" },
 		]);
-		await setVariantGroups(db, [{ productId: h9200, group: null }]);
+		const [left] = await setVariantGroups(db, [
+			{ productId: h9200, group: null },
+		]);
 		expect((await memberships())["CAN-H9200"]).toBeNull();
+		// Undo puts it back where it was, archived or not.
+		await setVariantGroups(
+			db,
+			[{ productId: h9200, group: left.before?.group ?? null, ...left.before }],
+			{ undoing: true },
+		);
+		expect((await memberships())["CAN-H9200"]).toEqual({
+			group: NYCOR,
+			label: "Old H9200",
+		});
+	});
+
+	test("refuses a merged product, naming the one it became", async () => {
+		await groupAll();
+		await setVariantGroups(db, [{ productId: h9200, group: null }]);
+		await mergeProducts(db, {
+			source: "CAN-H9200",
+			target: "CAN-H9100",
+			dryRun: false,
+		});
+		for (const undoing of [false, true])
+			await expect(
+				setVariantGroups(
+					db,
+					[{ productId: h9200, group: NYCOR, variantName: "Gone" }],
+					{ undoing },
+				),
+			).rejects.toThrow(
+				"CAN-H9200 was merged into CAN-H9100; group CAN-H9100 instead",
+			);
+		await expect(
+			updateProductDetails(db, h9200, { name: "Renamed" }),
+		).rejects.toThrow(
+			"CAN-H9200 was merged into CAN-H9100; edit CAN-H9100 instead",
+		);
 	});
 
 	test("refuses a blank group name and a product twice", async () => {

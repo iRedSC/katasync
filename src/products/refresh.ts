@@ -2,6 +2,9 @@ import { and, asc, eq, ne, sql } from "drizzle-orm";
 import { cleanTitle } from "#/channels/listings";
 import type { Db } from "#/db/client";
 import { listings, products, stores } from "#/db/schema";
+import { ProductError } from "./errors";
+import { labelTaken } from "./groups";
+import { mergedAway } from "./merged";
 
 // Takes a product's name, photo, barcode, and variant name from its listing
 // on the primary store, the one products are made from. Only when asked:
@@ -50,8 +53,9 @@ export type Refresh =
 	  }
 	| { sku: string; outcome: "refused"; reason: string };
 
-// Each product on its own, in the order given; one refused doesn't stop the
-// rest. Products are named by SKU, in any capitals.
+// Each product on its own transaction, in the order given; one refused
+// doesn't stop the rest, and every one answers, so each change comes back
+// with its undo. Products are named by SKU, in any capitals.
 export async function refreshProducts(db: Db, skus: string[]) {
 	const [primary] = await db
 		.select({ id: stores.id, name: stores.name, channel: stores.channel })
@@ -68,10 +72,37 @@ export async function refreshProducts(db: Db, skus: string[]) {
 			});
 			continue;
 		}
-		results.push(await refreshOne(db, sku, primary));
+		results.push(await refreshOne(db, sku, primary).catch(refusal(sku)));
 	}
 	return results;
 }
+
+// A refresh that failed partway wrote nothing (its transaction rolled
+// back), so it answers as refused rather than losing the others' answers.
+const refusal =
+	(sku: string) =>
+	(err: unknown): Refresh => {
+		if (err instanceof ProductError)
+			return { sku, outcome: "refused", reason: err.message };
+		if (isUniqueViolation(err))
+			return {
+				sku,
+				outcome: "refused",
+				reason:
+					"Something else took one of its details meanwhile; refresh it again",
+			};
+		console.error(`Refreshing ${sku}`, err);
+		return {
+			sku,
+			outcome: "refused",
+			reason: `Couldn't save it: ${err instanceof Error ? err.message : String(err)}`,
+		};
+	};
+
+const isUniqueViolation = (e: unknown) => {
+	const err = e as { code?: string; cause?: { code?: string } };
+	return err.code === "23505" || err.cause?.code === "23505";
+};
 
 type Store = { id: number; name: string; channel: string };
 
@@ -84,6 +115,13 @@ function refreshOne(db: Db, sku: string, store: Store) {
 			.for("update");
 		if (!product)
 			return { sku, outcome: "refused", reason: `There's no product ${sku}` };
+		const merged = await mergedAway(tx, product);
+		if (merged)
+			return {
+				sku: product.sku,
+				outcome: "refused",
+				reason: `${merged.said}; refresh ${merged.into} instead`,
+			};
 
 		const listing = await listingOf(tx, product, store);
 		if ("reason" in listing)
@@ -159,13 +197,23 @@ function refreshOne(db: Db, sku: string, store: Store) {
 				product.groupId !== null &&
 				variant !== product.variantName
 			) {
-				changes.push({
-					field: "variantName",
-					before: product.variantName,
-					after: variant,
-				});
-				set.variantName = variant;
-				undo.variantName = product.variantName;
+				// Checked here too, so a clash skips it rather than failing the rest.
+				const taken = await labelTaken(
+					tx,
+					product.groupId,
+					product.id,
+					variant,
+				);
+				if (taken) skipped.push({ field: "variantName", reason: taken });
+				else {
+					changes.push({
+						field: "variantName",
+						before: product.variantName,
+						after: variant,
+					});
+					set.variantName = variant;
+					undo.variantName = product.variantName;
+				}
 			}
 		}
 

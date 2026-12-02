@@ -3,6 +3,7 @@ import { settleNamedSkuChanges } from "#/channels/listing-sku";
 import type { Db } from "#/db/client";
 import { productAliases, products } from "#/db/schema";
 import { ProductError } from "./details";
+import { mergedAway } from "./merged";
 
 // A product's SKU and the other SKUs that mean it. Every product's history
 // (sales, stock, POs, supplier terms, listings) hangs off its id, so a SKU
@@ -84,11 +85,19 @@ export async function renameProductSku(
 	if (!sku) throw new ProductError("A product needs a SKU");
 	return db.transaction(async (tx) => {
 		const [product] = await tx
-			.select({ sku: products.sku })
+			.select({
+				id: products.id,
+				sku: products.sku,
+				mergedIntoId: products.mergedIntoId,
+			})
 			.from(products)
 			.where(eq(products.id, productId))
 			.for("update");
 		if (!product) throw new ProductError("No such product");
+		// Its old SKU would become an alias for a product that's only a record.
+		const merged = await mergedAway(tx, product);
+		if (merged)
+			throw new ProductError(`${merged.said}; rename ${merged.into} instead`);
 		const was = product.sku;
 		if (was === sku)
 			return { productId, sku, was, aliasAdded: null, aliasesDropped: [] };

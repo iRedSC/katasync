@@ -10,7 +10,12 @@ import {
 	deleteProduct,
 	restoreProduct,
 } from "#/products/archive";
-import { ProductError, updateProductDetails } from "#/products/details";
+import {
+	imageChange,
+	ProductError,
+	updateProductDetails,
+	updateProductFields,
+} from "#/products/details";
 import {
 	groupNamed,
 	renameVariantGroup,
@@ -61,6 +66,12 @@ export function registerProductTools(server: McpServer, db: Db) {
 					.describe(
 						"An http(s) address, or a /products/photo/<id> one uploaded here",
 					),
+				image_by_hand: z
+					.boolean()
+					.optional()
+					.describe(
+						"Only with image_url, putting back a before: false for a photo a listing gave, which syncs may fill again",
+					),
 				unit_cost: z.number().min(0).nullable().optional(),
 				weight_oz: z.number().positive().nullable().optional(),
 				length_in: z.number().positive().nullable().optional(),
@@ -77,7 +88,7 @@ export function registerProductTools(server: McpServer, db: Db) {
 					variantName: input.variant_name,
 					category: input.category,
 					barcode: input.barcode,
-					imageUrl: input.image_url,
+					...imageChange(input.image_url, input.image_by_hand),
 					unitCost: input.unit_cost,
 					weightOz: input.weight_oz,
 					lengthIn: input.length_in,
@@ -92,7 +103,7 @@ export function registerProductTools(server: McpServer, db: Db) {
 		"set_variant_groups",
 		{
 			description:
-				"Puts products in a variant group by name (any capitals), making the group when none has that name, or takes them out of theirs with group null. Groups are display only: a product's page shows its variants, told apart by variant_name, which no two in a group share. variant_name left out keeps the current one; leaving a group clears it. A group whose last product leaves is deleted. An archived product can't join one. Returns each product's before and after; call again with each before to undo.",
+				"Puts products in a variant group by name (any capitals), making the group when none has that name, or takes them out of theirs with group null. Groups are display only: a product's page shows its variants, told apart by variant_name, which no two in a group share. variant_name left out keeps the current one; leaving a group clears it. A group whose last product leaves is deleted. An archived product can't join one, nor a merged one change. Returns each product's before and after; call again with each before and undo true to undo, which puts an archived product back too.",
 			inputSchema: {
 				products: z
 					.array(
@@ -103,10 +114,14 @@ export function registerProductTools(server: McpServer, db: Db) {
 						}),
 					)
 					.min(1),
+				undo: z
+					.boolean()
+					.optional()
+					.describe("Putting back the befores an earlier call returned"),
 			},
 			annotations: { ...WRITE, idempotentHint: true },
 		},
-		async ({ products: wanted }) => {
+		async ({ products: wanted, undo }) => {
 			const changes = [];
 			for (const w of wanted)
 				changes.push({
@@ -114,7 +129,7 @@ export function registerProductTools(server: McpServer, db: Db) {
 					group: w.group,
 					variantName: w.variant_name,
 				});
-			const results = await setVariantGroups(db, changes);
+			const results = await setVariantGroups(db, changes, { undoing: undo });
 			return json(
 				results.map((r) => ({
 					sku: r.sku,
@@ -134,7 +149,7 @@ export function registerProductTools(server: McpServer, db: Db) {
 	server.registerTool(
 		"product_image_upload_link",
 		{
-			description: `A link to set a product's photo with curl from a shell, for 30 minutes. Each upload replaces the photo, as one chosen by hand, and answers with the one before (update_product image_url puts it back). For a photo already online, update_product image_url is enough.`,
+			description: `A link to set a product's photo with curl from a shell, for 30 minutes. Each upload replaces the photo, as one chosen by hand, and answers with before, the update_product fields that put the one before back. For a photo already online, update_product image_url is enough.`,
 			inputSchema: { sku: z.string() },
 			annotations: WRITE,
 		},
@@ -189,7 +204,7 @@ export function registerProductTools(server: McpServer, db: Db) {
 		"refresh_products",
 		{
 			description:
-				"Takes each product's name, photo, barcode, and variant name (products in a group only) from its listing on the primary store, over any set by hand, e.g. a product made from a listing that was wrong then. Fields the listing shows none of stay. Never done by syncs. Per SKU: changed with each field's before and after, unchanged, or refused with why (e.g. no listing there); skipped says what the listing has that couldn't be taken. update_product with the befores undoes it.",
+				"Takes each product's name, photo, barcode, and variant name (products in a group only) from its listing on the primary store, over any set by hand, e.g. a product made from a listing that was wrong then. Fields the listing shows none of stay. Never done by syncs. Per SKU: changed with each field's before and after and undo, the update_product fields that put it back; unchanged; or refused with why (e.g. no listing there). skipped says what the listing has that couldn't be taken, and why.",
 			inputSchema: { skus: z.array(z.string()).min(1).max(200) },
 			annotations: { ...WRITE, idempotentHint: true },
 		},
@@ -199,8 +214,8 @@ export function registerProductTools(server: McpServer, db: Db) {
 					if (r.outcome === "refused") return r;
 					const { productId: _id, ...shown } = r;
 					if (shown.outcome === "unchanged") return shown;
-					const { undo: _undo, ...changed } = shown;
-					return changed;
+					const { undo, ...changed } = shown;
+					return { ...changed, undo: updateProductFields(undo) };
 				}),
 			),
 	);

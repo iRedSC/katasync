@@ -12,6 +12,7 @@ import { auditEvents } from "#/db/identity-schema";
 import * as schema from "#/db/schema";
 import { resolveProduct } from "#/orders/ingest";
 import { createProduct, createTestDb } from "#/test/db";
+import { mergeProducts } from "./merge/merge";
 import { renameProductSku, undoSkuRename } from "./sku";
 
 let db: Db;
@@ -141,6 +142,19 @@ describe("renameProductSku", () => {
 		const again = await renameProductSku(db, wrench, "W1");
 		await renameProductSku(db, wrench, "W2");
 		await expect(undoSkuRename(db, again)).rejects.toThrow(/It's W2 now/);
+	});
+
+	// Its new SKU would become an alias orders resolve to a merged product.
+	test("refuses a merged product, naming the one it became", async () => {
+		const dupe = await createProduct(db, "WR-1", "simple");
+		await mergeProducts(db, {
+			source: "WR-1",
+			target: await skuOf(wrench),
+			dryRun: false,
+		});
+		await expect(renameProductSku(db, dupe, "WR-OLD")).rejects.toThrow(
+			`WR-1 was merged into ${await skuOf(wrench)}; rename ${await skuOf(wrench)} instead`,
+		);
 	});
 
 	test("is in the audit log", async () => {

@@ -61,6 +61,7 @@ const undoTo = (results: { productId: number; before: Membership }[]) =>
 				group: r.before?.group ?? null,
 				variantName: r.before?.variantName ?? null,
 			})),
+			undoing: true,
 		},
 	});
 

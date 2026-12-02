@@ -2,11 +2,16 @@ import { eq } from "drizzle-orm";
 import type { Db } from "#/db/client";
 import { products } from "#/db/schema";
 import { photosFromRequest } from "#/purchasing/damage";
-import { ProductError, updateProductDetails } from "./details";
+import {
+	ProductError,
+	updateProductDetails,
+	updateProductFields,
+} from "./details";
 import { addProductPhoto } from "./image";
 
 // Sets an upload as the product's photo, by hand, and answers with it and
-// the one before, which update_product image_url puts back.
+// before: the update_product fields that put the one before back, whoever
+// chose it.
 export async function productPhotoUploadResponse(
 	db: Db,
 	productId: number,
@@ -41,9 +46,9 @@ export async function productPhotoUploadResponse(
 
 async function productImageOf(db: Db, productId: number) {
 	const [p] = await db
-		.select({ imageUrl: products.imageUrl })
+		.select({ imageUrl: products.imageUrl, imageByHand: products.imageByHand })
 		.from(products)
 		.where(eq(products.id, productId));
 	if (!p) throw new ProductError("No such product");
-	return p.imageUrl;
+	return updateProductFields(p);
 }

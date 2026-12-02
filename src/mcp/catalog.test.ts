@@ -117,6 +117,7 @@ describe("over MCP", () => {
 		});
 
 		await tool("set_variant_groups", {
+			undo: true,
 			products: grouped.data.map(
 				(r: { sku: string; before: { group: string } | null }) => ({
 					sku: r.sku,
@@ -146,6 +147,18 @@ describe("over MCP", () => {
 			imageUrl: "https://cdn.example/blade.jpg",
 			imageByHand: true,
 		});
+		// As a listing gave it, which a sync may replace.
+		await tool("update_product", {
+			sku: "BLADE",
+			image_url: "https://cdn.example/blade.jpg",
+			image_by_hand: false,
+		});
+		const loose = await tool("update_product", {
+			sku: "BLADE",
+			image_by_hand: true,
+		});
+		expect(loose).toMatchObject({ isError: true });
+		expect(loose.data).toMatch("needs the photo with it");
 
 		const link = await tool("product_image_upload_link", { sku: "BLADE" });
 		expect(link.data.url).toMatch(
@@ -166,13 +179,19 @@ describe("over MCP", () => {
 		expect(body).toMatchObject({
 			sku: "BLADE",
 			imageUrl: expect.stringMatching(/^\/products\/photo\/\d+$/),
-			before: "https://cdn.example/blade.jpg",
+			before: {
+				image_url: "https://cdn.example/blade.jpg",
+				image_by_hand: false,
+			},
 		});
 		const back = await tool("update_product", {
 			sku: "BLADE",
-			image_url: body.before,
+			...body.before,
 		});
-		expect(back.data.imageUrl).toBe("https://cdn.example/blade.jpg");
+		expect(back.data).toMatchObject({
+			imageUrl: "https://cdn.example/blade.jpg",
+			imageByHand: false,
+		});
 	});
 
 	test("refreshes products from their primary-store listing, each on its own", async () => {
@@ -206,6 +225,7 @@ describe("over MCP", () => {
 					{ field: "barcode", before: null, after: "555" },
 				],
 				skipped: [],
+				undo: { name: "BLADE", barcode: null },
 			},
 			{
 				sku: "LONELY",
@@ -217,5 +237,37 @@ describe("over MCP", () => {
 		expect(again.data).toEqual([
 			{ sku: "BLADE", outcome: "unchanged", store: "Shopify", skipped: [] },
 		]);
+
+		// A photo taken from the listing goes back as it was, chosen by hand.
+		await tool("update_product", {
+			sku: "BLADE",
+			image_url: "https://cdn.example/mine.jpg",
+		});
+		await syncListings(db, store.id, [
+			{
+				externalId: "v1",
+				externalSku: "BLADE",
+				title: "Taping Blade 10in - Default Title",
+				fulfillment: "merchant",
+				details: {
+					imageUrl: "https://cdn.example/listing.jpg",
+					barcode: "555",
+					variantTitle: null,
+				},
+			},
+		]);
+		const photo = await tool("refresh_products", { skus: ["BLADE"] });
+		expect(photo.data[0].undo).toEqual({
+			image_url: "https://cdn.example/mine.jpg",
+			image_by_hand: true,
+		});
+		const undone = await tool("update_product", {
+			sku: "BLADE",
+			...photo.data[0].undo,
+		});
+		expect(undone.data).toMatchObject({
+			imageUrl: "https://cdn.example/mine.jpg",
+			imageByHand: true,
+		});
 	});
 });

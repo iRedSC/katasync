@@ -5,6 +5,7 @@ import { setCost } from "#/inventory/valuation";
 import { ProductError } from "./errors";
 import { assertLabelFree } from "./groups";
 import { imageAddress } from "./image";
+import { mergedAway } from "./merged";
 
 export { ProductError };
 
@@ -44,6 +45,40 @@ type ImageChange =
 	| { imageUrl?: string | null; imageByHand?: never }
 	| { imageUrl: string | null; imageByHand: boolean };
 
+// An ImageChange from input that may give either alone: whose choice it is
+// only comes with the photo.
+export function imageChange(
+	imageUrl: string | null | undefined,
+	imageByHand: boolean | undefined,
+): ImageChange {
+	if (imageUrl === undefined) {
+		if (imageByHand !== undefined)
+			throw new ProductError("Whose photo it is needs the photo with it");
+		return {};
+	}
+	return imageByHand === undefined ? { imageUrl } : { imageUrl, imageByHand };
+}
+
+// An edit as update_product's fields, for Claude to undo with: what a
+// refresh or photo upload answers as its before.
+export function updateProductFields(edit: {
+	name?: string;
+	variantName?: string | null;
+	barcode?: string | null;
+	imageUrl?: string | null;
+	imageByHand?: boolean;
+}) {
+	return Object.fromEntries(
+		Object.entries({
+			name: edit.name,
+			variant_name: edit.variantName,
+			barcode: edit.barcode,
+			image_url: edit.imageUrl,
+			image_by_hand: edit.imageByHand,
+		}).filter(([, v]) => v !== undefined),
+	);
+}
+
 // Changes only the given details. null clears one.
 export async function updateProductDetails(
 	db: Db,
@@ -69,10 +104,18 @@ export async function updateProductDetails(
 		throw new ProductError(`Cost can't be ${details.unitCost}`);
 
 	const [product] = await db
-		.select({ groupId: products.groupId })
+		.select({
+			id: products.id,
+			sku: products.sku,
+			groupId: products.groupId,
+			mergedIntoId: products.mergedIntoId,
+		})
 		.from(products)
 		.where(eq(products.id, productId));
 	if (!product) throw new ProductError("No such product");
+	const merged = await mergedAway(db, product);
+	if (merged)
+		throw new ProductError(`${merged.said}; edit ${merged.into} instead`);
 	const variantName = text(details.variantName);
 	if (variantName && product.groupId === null)
 		throw new ProductError(

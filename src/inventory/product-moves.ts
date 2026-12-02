@@ -4,6 +4,7 @@ import { locations } from "#/db/schema";
 import { readQuantityMode } from "#/inventory/commitments";
 import { brokenPromises } from "#/inventory/commitments-shelves";
 import { isOurs } from "#/inventory/locations";
+import { mergedAway } from "#/products/merged";
 import {
 	assertPositiveInteger,
 	LedgerError,
@@ -21,9 +22,9 @@ import {
 // other product's and cost what it costs.
 //
 // The source may be archived (a stand-in made by mistake can hold stock
-// still); the destination must be carried. Neither can be a tool set, which
-// has no stock of its own, and the source can't go below zero or give up
-// units promised to orders.
+// still); the destination must be carried. Neither can be merged (its stock
+// is the product it became), nor a tool set, which has no stock of its own,
+// and the source can't go below zero or give up units promised to orders.
 
 export async function moveToProduct(
 	db: Db,
@@ -62,6 +63,17 @@ export async function moveToProduct(
 		const from = locked.find((p) => p.id === input.fromProductId);
 		const to = locked.find((p) => p.id === input.toProductId);
 		if (!from || !to) throw new LedgerError("Unknown stock product");
+		// Posting would land on the product it became, past these checks.
+		for (const [p, way] of [
+			[from, "from"],
+			[to, "to"],
+		] as const) {
+			const merged = await mergedAway(tx, p);
+			if (merged)
+				throw new LedgerError(
+					`${merged.said}; move them ${way} ${merged.into}`,
+				);
+		}
 		for (const p of [from, to])
 			if (p.kind === "bundle")
 				throw new LedgerError(
