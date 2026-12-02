@@ -4,7 +4,7 @@ import { mapListing, syncListings } from "#/channels/listings";
 import type { Db } from "#/db/client";
 import * as schema from "#/db/schema";
 import { postMovements } from "#/inventory/ledger";
-import { createProduct, createTestDb } from "#/test/db";
+import { createProduct, createTestDb, legacySkuTwins } from "#/test/db";
 import { type ChannelOrder, ingestOrder } from "./ingest";
 import { applyListingsToOrders, applySkusToOrders, linkSku } from "./remap";
 
@@ -205,8 +205,7 @@ test("a SKU in other capitals finds its product", async () => {
 });
 
 test("a SKU in other capitals is left for a person when two products have it", async () => {
-	await stocked("ab-1", 3);
-	await stocked("AB-1", 3);
+	await legacySkuTwins(db, ["ab-1", "AB-1"]);
 	await ingestOrder(db, store, unlisted("Ab-1"), {
 		shipping: warehouse,
 		store: null,
@@ -291,5 +290,27 @@ test("a SKU can't be linked over another product's", async () => {
 	);
 	await expect(linkSku(db, "ONE", "TWO")).rejects.toThrow(
 		"ONE is already the SKU of its own product",
+	);
+});
+
+test("a linked SKU names its product in any capitals", async () => {
+	const product = await stocked("SANDER", 5);
+	await ingestOrder(db, store, unlisted("fci-sand"), {
+		shipping: warehouse,
+		store: null,
+		pos: null,
+		storeKeeps: 0,
+	});
+	await createProduct(db, "TWO", "simple");
+
+	expect(await linkSku(db, "FCI-SAND", "SANDER")).toMatchObject({
+		ordersUpdated: 1,
+	});
+	expect(await onHand(product)).toBe(4);
+	await expect(linkSku(db, "Fci-Sand", "TWO")).rejects.toThrow(
+		"Fci-Sand is already linked to SANDER",
+	);
+	await expect(linkSku(db, "two", "SANDER")).rejects.toThrow(
+		"two is already the SKU of its own product",
 	);
 });

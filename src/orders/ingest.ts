@@ -14,6 +14,7 @@ import {
 import { readQuantityMode } from "#/inventory/commitments";
 import { undoBatch } from "#/inventory/ledger";
 import { batchProductIds, lockRecipes } from "#/inventory/ledger/post";
+import { skuKey } from "#/products/sku";
 import {
 	commitmentProductIds,
 	keepsShippedSale,
@@ -409,11 +410,17 @@ async function resolveProducts<L extends LineKey>(
 			.from(products)
 			.where(inArray(products.sku, skus));
 		for (const row of skuRows) bySku.set(row.sku, row.id);
+		// An alias in any capitals, as a listing's SKU matches one.
 		const aliasRows = await db
-			.select({ alias: productAliases.alias, id: productAliases.productId })
+			.select({
+				key: sql<string>`lower(btrim(${productAliases.alias}))`,
+				id: productAliases.productId,
+			})
 			.from(productAliases)
-			.where(inArray(productAliases.alias, skus));
-		for (const row of aliasRows) byAlias.set(row.alias, row.id);
+			.where(
+				inArray(sql`lower(btrim(${productAliases.alias}))`, skus.map(skuKey)),
+			);
+		for (const row of aliasRows) byAlias.set(row.key, row.id);
 	}
 	const found = new Map<L, number | null>();
 	for (const line of lines) {
@@ -421,7 +428,7 @@ async function resolveProducts<L extends LineKey>(
 			? byListing.get(line.listingExternalId)
 			: undefined;
 		const exact = line.sku
-			? (bySku.get(line.sku) ?? byAlias.get(line.sku))
+			? (bySku.get(line.sku) ?? byAlias.get(skuKey(line.sku)))
 			: undefined;
 		found.set(
 			line,

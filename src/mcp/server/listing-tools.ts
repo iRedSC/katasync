@@ -14,7 +14,9 @@ import { resyncListing } from "#/channels/listing-resync";
 import { pushListingSku } from "#/channels/listing-sku-push";
 import { setPrimaryStore } from "#/channels/primary-store";
 import {
+	reopenSkuChange,
 	resolveSkuChange,
+	type SkuChangeSettled,
 	type SkuDecision,
 	SPLIT_COPIES,
 } from "#/channels/sku-changes";
@@ -27,6 +29,51 @@ const listingIds = z
 	.min(1)
 	.describe("listings.id");
 const listingId = z.number().int().positive().describe("listings.id");
+
+// What resolve_listing_sku_change returns as undo, handed back verbatim.
+const id = z.number().int().positive();
+const settledWaits = z.array(
+	z.object({
+		listingId: id,
+		since: z.string(),
+		from: z.string().nullable(),
+		to: z.string(),
+	}),
+);
+const skuChangeUndo = z.object({
+	listingId: id,
+	title: z.string(),
+	from: z.string().nullable(),
+	to: z.string().min(1),
+	since: z.string(),
+	productId: id,
+	productSku: z.string(),
+	outcome: z.discriminatedUnion("action", [
+		z.object({
+			action: z.literal("rename"),
+			rename: z.object({
+				productId: id,
+				sku: z.string(),
+				was: z.string(),
+				aliasAdded: z.string().nullable(),
+				aliasesDropped: z.array(z.string()),
+				settled: settledWaits,
+			}),
+		}),
+		z.object({ action: z.literal("move"), productId: id, sku: z.string() }),
+		z.object({
+			action: z.literal("split"),
+			productId: id,
+			sku: z.string(),
+			copied: z.array(z.enum(SPLIT_COPIES)),
+		}),
+		z.object({
+			action: z.literal("keep"),
+			alias: z.string().min(1),
+			settled: settledWaits,
+		}),
+	]),
+});
 
 export const LISTING_READ_TOOLS = ["listing_disagreements"];
 
@@ -79,7 +126,7 @@ export function registerListingTools(server: McpServer, db: Db) {
 		"resolve_listing_sku_change",
 		{
 			description:
-				"Settles one listing's SKU change from listing_sku_changes. action: rename (its product takes the new SKU, as rename_product_sku), move (to the product with sku, e.g. the owner), split (a new product with the new SKU, named name or the listing's title, taking what copy lists from the product it sold: catalog, group, cost, suppliers (terms, not part numbers), size (weight and box); never its image or barcode, and the next sync gives it the listing's photo), or keep (same product: the new SKU becomes its alias). Refused when the listing's SKU is no longer to. Past orders keep the stock they took. Undo: rename_product_sku back, or relink_listings back; neither puts the change back on the list.",
+				"Settles one listing's SKU change from listing_sku_changes. action: rename (its product takes the new SKU, as rename_product_sku), move (to the product with sku, e.g. the owner), split (a new product with the new SKU, named name or the listing's title, taking what copy lists from the product it sold: catalog, group, cost, suppliers (terms, not part numbers), size (weight and box); never its image or barcode, and the next sync gives it the listing's photo), or keep (same product: the new SKU becomes its alias). Refused when the listing's SKU is no longer to. Past orders keep the stock they took. Returns undo: pass it to reopen_listing_sku_change to undo any action.",
 			inputSchema: {
 				listing_id: z.number().int().positive(),
 				to: z.string().describe("The new SKU, as listing_sku_changes gave it"),
@@ -106,6 +153,10 @@ export function registerListingTools(server: McpServer, db: Db) {
 						: { action };
 			const done = await resolveSkuChange(db, listing_id, to, decision);
 			const { outcome } = done;
+			const undo: z.infer<typeof skuChangeUndo> = {
+				...done,
+				since: done.since.toISOString(),
+			};
 			return json({
 				listing_id,
 				title: done.title,
@@ -117,7 +168,25 @@ export function registerListingTools(server: McpServer, db: Db) {
 						: outcome.action === "move"
 							? { moved_to: outcome.sku }
 							: { created: outcome.sku, copied: outcome.copied }),
+				undo,
 			});
+		},
+	);
+
+	server.registerTool(
+		"reopen_listing_sku_change",
+		{
+			description:
+				"Undoes resolve_listing_sku_change, given the undo it returned: the listing sells the product it did, and its SKU change waits again in listing_sku_changes, with every other listing's that the rename or keep settled. A rename's SKU and aliases go back as they were; a keep's alias goes; a split's product is deleted, or archived once it has history. Refused, changing nothing, when the listing's SKU or product changed since.",
+			inputSchema: { undo: skuChangeUndo },
+			annotations: WRITE,
+		},
+		async ({ undo }) => {
+			const since = new Date(undo.since);
+			if (Number.isNaN(since.getTime()))
+				throw new Error("undo isn't one resolve_listing_sku_change returned");
+			const settled: SkuChangeSettled = { ...undo, since };
+			return json(await reopenSkuChange(db, settled));
 		},
 	);
 

@@ -1,7 +1,7 @@
-import { and, eq, inArray, ne, sql } from "drizzle-orm";
-import { settleNamedSkuChanges } from "#/channels/listing-sku";
+import { and, eq, inArray, isNotNull, isNull, ne, not, sql } from "drizzle-orm";
+import { namesProduct, noSkuChange } from "#/channels/listing-sku";
 import type { Db } from "#/db/client";
-import { productAliases, products } from "#/db/schema";
+import { listings, productAliases, products } from "#/db/schema";
 import { ProductError } from "./details";
 import { mergedAway } from "./merged";
 
@@ -22,7 +22,7 @@ export async function skuHolder(
 	sku: string,
 	except?: number,
 ): Promise<SkuHolder | null> {
-	const key = sku.trim().toLowerCase();
+	const key = skuKey(sku);
 	const [product] = await tx
 		.select({ sku: products.sku, archivedAt: products.archivedAt })
 		.from(products)
@@ -45,7 +45,7 @@ export async function skuHolder(
 		.innerJoin(products, eq(products.id, productAliases.productId))
 		.where(
 			and(
-				sql`lower(${productAliases.alias}) = ${key}`,
+				sql`lower(btrim(${productAliases.alias})) = ${key}`,
 				except === undefined ? undefined : ne(products.id, except),
 			),
 		)
@@ -53,11 +53,17 @@ export async function skuHolder(
 	return alias ? { kind: "alias", ...alias } : null;
 }
 
+// A SKU as everything compares it: trimmed, in any capitals. The database
+// compares lower(btrim(...)), the same for any SKU without tabs or newlines.
+export const skuKey = (sku: string) => sku.trim().toLowerCase();
+
 // Holds a SKU, in any capitals, until the transaction ends, so two renames
-// or creations can't both find it free.
+// or creations can't both find it free. sku_namespace_check (migration 0193)
+// takes the same lock for every product SKU and alias written, keyed the
+// same way, so a writer that skips this still waits its turn there.
 export const lockSku = (tx: Db, sku: string) =>
 	tx.execute(
-		sql`select pg_advisory_xact_lock(hashtext(${`sku:${sku.trim().toLowerCase()}`}))`,
+		sql`select pg_advisory_xact_lock(hashtext('sku:' || lower(btrim(${sku}))))`,
 	);
 
 export type SkuRename = {
@@ -70,7 +76,85 @@ export type SkuRename = {
 	aliasAdded: string | null;
 	// Its own aliases the new SKU replaced.
 	aliasesDropped: string[];
+	// Its listings whose SKU change this settled, put back on undo.
+	settled: SettledSkuWait[];
 };
+
+// A listing's SKU change that a rename or a new alias settled, as it was
+// (listings.sku_changed_at and sku_changed_from, and the SKU it had then).
+// Dates as ISO text, so it goes to a page and back for undo unchanged.
+export type SettledSkuWait = {
+	listingId: number;
+	since: string;
+	from: string | null;
+	to: string;
+};
+
+// Ends the wait for these products' listings whose SKU names their product
+// now, e.g. after a rename or a new alias, and returns each as it was, so
+// an undo puts back every one, not only the listing someone decided on.
+export async function settleSkuWaits(
+	tx: Db,
+	productIds: number[],
+): Promise<SettledSkuWait[]> {
+	if (productIds.length === 0) return [];
+	const waiting = await tx
+		.select({
+			listingId: listings.id,
+			since: listings.skuChangedAt,
+			from: listings.skuChangedFrom,
+			to: listings.externalSku,
+		})
+		.from(listings)
+		.where(
+			and(
+				inArray(listings.productId, productIds),
+				isNotNull(listings.skuChangedAt),
+				namesProduct(listings.externalSku, listings.productId),
+			),
+		)
+		.orderBy(listings.id)
+		.for("update");
+	if (waiting.length === 0) return [];
+	await tx
+		.update(listings)
+		.set(noSkuChange)
+		.where(
+			inArray(
+				listings.id,
+				waiting.map((w) => w.listingId),
+			),
+		);
+	return waiting.flatMap((w) =>
+		// Never null while waiting: the checks on listings hold it.
+		w.since === null || w.to === null
+			? []
+			: [{ ...w, since: w.since.toISOString(), to: w.to.trim() }],
+	);
+}
+
+// Puts back the waits settleSkuWaits ended, for listings still as they
+// were: on the product, settled, with the same SKU, which no longer names
+// it. One that moved on since stays as it is.
+export async function reopenSkuWaits(
+	tx: Db,
+	productId: number,
+	settled: SettledSkuWait[],
+) {
+	for (const w of settled)
+		await tx
+			.update(listings)
+			.set({ skuChangedAt: new Date(w.since), skuChangedFrom: w.from })
+			.where(
+				and(
+					eq(listings.id, w.listingId),
+					eq(listings.productId, productId),
+					isNull(listings.skuChangedAt),
+					sql`lower(btrim(${listings.externalSku})) = ${skuKey(w.to)}`,
+					not(namesProduct(listings.externalSku, listings.productId)),
+				),
+			);
+}
 
 // Gives a product a new SKU, keeping everything else. Refused when the SKU
 // is another product's, in any capitals and archived or not, or another
@@ -100,7 +184,14 @@ export async function renameProductSku(
 			throw new ProductError(`${merged.said}; rename ${merged.into} instead`);
 		const was = product.sku;
 		if (was === sku)
-			return { productId, sku, was, aliasAdded: null, aliasesDropped: [] };
+			return {
+				productId,
+				sku,
+				was,
+				aliasAdded: null,
+				aliasesDropped: [],
+				settled: [],
+			};
 		await lockSku(tx, sku);
 		const holder = await skuHolder(tx, sku, productId);
 		if (holder) throw new ProductError(heldBy(holder, sku));
@@ -124,13 +215,14 @@ export async function renameProductSku(
 				.returning({ alias: productAliases.alias });
 			aliasAdded = kept?.alias ?? null;
 		}
-		await settleNamedSkuChanges(tx, [productId]);
+		const settled = await settleSkuWaits(tx, [productId]);
 		return {
 			productId,
 			sku,
 			was,
 			aliasAdded,
 			aliasesDropped: dropped.map((d) => d.alias),
+			settled,
 		};
 	});
 }
@@ -143,8 +235,9 @@ export function heldBy(holder: SkuHolder, sku: string) {
 		: `${holder.sku} already exists`;
 }
 
-// Puts a rename back exactly: the old SKU, and the aliases as they were.
-// Refused once the product has another SKU since.
+// Puts a rename back exactly: the old SKU, the aliases as they were, and
+// the SKU changes it settled waiting again. Refused once the product has
+// another SKU since.
 export async function undoSkuRename(db: Db, rename: SkuRename) {
 	return db.transaction(async (tx) => {
 		const [product] = await tx
@@ -172,9 +265,11 @@ export async function undoSkuRename(db: Db, rename: SkuRename) {
 						inArray(productAliases.alias, stray),
 					),
 				);
+		// Not one the SKU it goes back to answers to, in any capitals: that's
+		// the SKU's, not an alias.
 		const restore = [
 			...rename.aliasesDropped,
-			...back.aliasesDropped.filter((a) => a !== rename.aliasAdded),
+			...back.aliasesDropped.filter((a) => skuKey(a) !== skuKey(rename.was)),
 		];
 		if (restore.length > 0)
 			await tx
@@ -183,6 +278,7 @@ export async function undoSkuRename(db: Db, rename: SkuRename) {
 					restore.map((alias) => ({ alias, productId: rename.productId })),
 				)
 				.onConflictDoNothing();
+		await reopenSkuWaits(tx, rename.productId, rename.settled);
 		return { productId: rename.productId, sku: rename.was };
 	});
 }

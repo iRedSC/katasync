@@ -1,6 +1,7 @@
 import { eq } from "drizzle-orm";
 import type { Db } from "#/db/client";
 import { catalogs, productAliases, productGroups, products } from "#/db/schema";
+import { lockSku, skuHolder } from "../sku";
 import type { Product } from "./checks";
 import { inserted, type Journal } from "./journal";
 import type { MergeSummary, ProductFields } from "./types";
@@ -96,15 +97,23 @@ export async function settleProducts(
 	});
 	await change(tx, j, target, fill);
 
-	const [made] = await tx
-		.insert(productAliases)
-		.values({ alias: source.sku, productId: target.id })
-		.onConflictDoNothing()
-		.returning({ alias: productAliases.alias });
-	if (made) inserted(j, "product_aliases.product_id", [[made.alias]]);
-	else
+	// Its SKU, now free, unless something else answers to it in any capitals
+	// (one SKU names one product): the target already, or another product.
+	await lockSku(tx, source.sku);
+	const holder = await skuHolder(tx, source.sku);
+	if (!holder) {
+		const [made] = await tx
+			.insert(productAliases)
+			.values({ alias: source.sku, productId: target.id })
+			.returning({ alias: productAliases.alias });
+		inserted(j, "product_aliases.product_id", [[made.alias]]);
+	} else if (holder.kind === "alias" && holder.of !== target.sku)
 		j.conflicts.push(
 			`${source.sku} is already another product's alias, so it doesn't become ${target.sku}'s`,
+		);
+	else if (holder.kind === "product" && holder.sku !== target.sku)
+		j.conflicts.push(
+			`${holder.sku} has that SKU in other capitals, so ${source.sku} doesn't become ${target.sku}'s alias`,
 		);
 	return filled;
 }

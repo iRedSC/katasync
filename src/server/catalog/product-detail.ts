@@ -25,6 +25,7 @@ import { isOurs } from "#/inventory/locations";
 import { onlineStock } from "#/inventory/online-stock";
 import { wholeSetOf } from "#/inventory/whole-sets";
 import { productHistory } from "#/products/archive";
+import { skuKey } from "#/products/sku";
 import { membershipOf } from "#/purchasing/reorder";
 
 // The product's ID, from its SKU. The product page loads everything else by ID,
@@ -41,7 +42,7 @@ export const getProductId = createServerFn({ method: "GET" })
 		const [renamed] = await getDb()
 			.select({ id: productAliases.productId })
 			.from(productAliases)
-			.where(eq(productAliases.alias, data.sku));
+			.where(sql`lower(btrim(${productAliases.alias})) = ${skuKey(data.sku)}`);
 		if (!renamed) throw new Error(`No product ${data.sku}`);
 		return renamed.id;
 	});

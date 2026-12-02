@@ -2,6 +2,7 @@ import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, test } from "vitest";
 import type { Db } from "#/db/client";
 import * as schema from "#/db/schema";
+import { renameProductSku, undoSkuRename } from "#/products/sku";
 import { createProduct, createTestDb } from "#/test/db";
 import { relinkListings, unlinkListings } from "./listing-edits";
 import { mapListing, matchListings, syncListings } from "./listings";
@@ -302,6 +303,36 @@ describe("resolveSkuChange", () => {
 		await reopenSkuChange(db, done);
 		expect(await aliasesOf(h9200)).toEqual([]);
 		expect((await listingRow(id)).skuChangedAt).not.toBeNull();
+	});
+
+	test("undoing keep or rename puts back every change it settled", async () => {
+		// TikTok's listing of H9200 changed to the same new SKU.
+		const other = await list(tiktok, "tt-9200", "H9300");
+		await mapListing(db, other, h9200);
+		await list(tiktok, "tt-9200", "CAN-H9200");
+		const id = await drifted("CAN-H9200");
+		const before = await listingRow(other);
+		expect(await countSkuChanges(db)).toBe(2);
+
+		for (const action of ["keep", "rename"] as const) {
+			const done = await resolveSkuChange(db, id, "CAN-H9200", { action });
+			expect(await countSkuChanges(db)).toBe(0);
+			await reopenSkuChange(db, done);
+			expect(await countSkuChanges(db)).toBe(2);
+			const back = await listingRow(other);
+			expect(back.skuChangedAt).toEqual(before.skuChangedAt);
+			expect(back.skuChangedFrom).toBe("H9300");
+		}
+	});
+
+	test("undoing a product page rename puts back the changes it settled", async () => {
+		const id = await drifted("CAN-H9200");
+		const rename = await renameProductSku(db, h9200, "CAN-H9200");
+		expect(rename.settled.map((s) => s.listingId)).toEqual([id]);
+		expect(await countSkuChanges(db)).toBe(0);
+		await undoSkuRename(db, rename);
+		expect((await listingRow(id)).skuChangedFrom).toBe("H9300");
+		expect(await countSkuChanges(db)).toBe(1);
 	});
 
 	test("refused once the SKU changed again or the change is settled", async () => {

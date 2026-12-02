@@ -10421,7 +10421,23 @@
           "notNull": true
         }
       },
-      "indexes": {},
+      "indexes": {
+        "product_aliases_alias_key": {
+          "name": "product_aliases_alias_key",
+          "columns": [
+            {
+              "expression": "lower(btrim(\"alias\"))",
+              "asc": true,
+              "isExpression": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
       "foreignKeys": {
         "product_aliases_product_id_products_id_fk": {
           "name": "product_aliases_product_id_products_id_fk",

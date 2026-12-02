@@ -18,8 +18,9 @@ import {
 } from "#/db/schema";
 import { readQuantityMode } from "#/inventory/commitments";
 import { lockRecipes } from "#/inventory/ledger/post";
+import { lockSku, skuHolder } from "#/products/sku";
 import { costOf, resolveProduct } from "./ingest";
-import { reconcileStock, type StockScope } from "./reconcile-stock";
+import { reconcileStock, type StockScope, scopeOf } from "./reconcile-stock";
 import { commitmentProductIds } from "./stock-effects";
 
 type Pending = {
@@ -144,9 +145,7 @@ export async function applySkusToOrders(
 						gt(orderLines.id, after),
 						isNull(orderLines.productId),
 						isNotNull(orderLines.sku),
-						"skus" in only
-							? inArray(orderLines.sku, only.skus)
-							: eq(stores.channel, only.channel),
+						scopeOf(only),
 					),
 				)
 				.orderBy(asc(orderLines.id))
@@ -184,32 +183,33 @@ export async function applyStoreSales(
 // Listings with that SKU get the product too. Refused when the SKU is already
 // a product's own, or linked to another product.
 export async function linkSku(db: Db, alias: string, sku: string) {
-	const [product] = await db
-		.select({
-			id: products.id,
-			sku: products.sku,
-			archivedAt: products.archivedAt,
-		})
-		.from(products)
-		.where(eq(products.sku, sku));
-	if (!product) throw new Error(`No product ${sku}`);
-	if (product.archivedAt)
-		throw new Error(`${product.sku} is archived; restore it first`);
-	if (alias === product.sku) throw new Error(`${alias} is that product's SKU`);
-	const [own] = await db
-		.select({ sku: products.sku })
-		.from(products)
-		.where(eq(products.sku, alias));
-	if (own) throw new Error(`${alias} is already the SKU of its own product`);
-	const [linked] = await db
-		.select({ sku: products.sku })
-		.from(productAliases)
-		.innerJoin(products, eq(products.id, productAliases.productId))
-		.where(eq(productAliases.alias, alias));
-	if (linked && linked.sku !== product.sku)
-		throw new Error(`${alias} is already linked to ${linked.sku}`);
-	if (!linked)
-		await db.insert(productAliases).values({ alias, productId: product.id });
+	const product = await db.transaction(async (tx) => {
+		const [product] = await tx
+			.select({
+				id: products.id,
+				sku: products.sku,
+				archivedAt: products.archivedAt,
+			})
+			.from(products)
+			.where(eq(products.sku, sku));
+		if (!product) throw new Error(`No product ${sku}`);
+		if (product.archivedAt)
+			throw new Error(`${product.sku} is archived; restore it first`);
+		// In any capitals, as a listing's or order's SKU matches it.
+		await lockSku(tx, alias);
+		const holder = await skuHolder(tx, alias);
+		if (holder?.kind === "product")
+			throw new Error(
+				holder.sku === product.sku
+					? `${alias} is that product's SKU`
+					: `${alias} is already the SKU of its own product`,
+			);
+		if (holder && holder.of !== product.sku)
+			throw new Error(`${alias} is already linked to ${holder.of}`);
+		if (!holder)
+			await tx.insert(productAliases).values({ alias, productId: product.id });
+		return product;
+	});
 	const from = await stockLocations(db);
 	const byListing = await applyListingsToOrders(
 		db,

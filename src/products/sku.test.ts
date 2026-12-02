@@ -66,6 +66,7 @@ describe("renameProductSku", () => {
 			was: "WRENCH",
 			aliasAdded: "WRENCH",
 			aliasesDropped: [],
+			settled: [],
 		});
 		expect(await skuOf(wrench)).toBe("WRENCH-10");
 		expect(await aliases()).toEqual([`WRENCH->${wrench}`]);
@@ -173,5 +174,70 @@ describe("renameProductSku", () => {
 				{ table: "product_aliases", op: "insert", changed: null },
 			]),
 		);
+	});
+});
+
+describe("one SKU, in any capitals, names one product", () => {
+	const refused = (message: string | RegExp) => ({
+		cause: expect.objectContaining({
+			message:
+				typeof message === "string"
+					? expect.stringContaining(message)
+					: expect.stringMatching(message),
+		}),
+	});
+
+	test("the old SKU still finds it in other capitals", async () => {
+		const found = (sku: string) =>
+			resolveProduct(db, shopify, { sku, listingExternalId: null });
+		expect(await found("wrench")).toBe(wrench);
+		await renameProductSku(db, wrench, "WRENCH-10");
+		expect(await found("wrench")).toBe(wrench);
+		expect(await found(" Wrench ")).toBe(wrench);
+		const loose = await list("2", "wrench");
+		expect(await autoMapListings(db)).toEqual([loose]);
+	});
+
+	test("the database refuses an alias or SKU another product answers to", async () => {
+		const hammer = await createProduct(db, "HAMMER", "simple");
+		await db
+			.insert(schema.productAliases)
+			.values({ alias: "WR-AMZ", productId: wrench });
+
+		// Writers that skip renameProductSku's checks still can't share one.
+		await expect(
+			db
+				.insert(schema.productAliases)
+				.values({ alias: "hammer ", productId: wrench }),
+		).rejects.toMatchObject(
+			refused("HAMMER already exists, so hammer can't be an alias"),
+		);
+		await expect(
+			db
+				.insert(schema.productAliases)
+				.values({ alias: "wr-amz", productId: hammer }),
+		).rejects.toMatchObject(refused("product_aliases_alias_key"));
+		await expect(
+			db
+				.update(schema.products)
+				.set({ sku: "Wr-Amz" })
+				.where(eq(schema.products.id, hammer)),
+		).rejects.toMatchObject(refused("Wr-Amz is another SKU of WRENCH"));
+		await expect(
+			db
+				.insert(schema.products)
+				.values({ sku: "wrench", name: "Wrench", kind: "simple" }),
+		).rejects.toMatchObject(refused("WRENCH already exists"));
+		expect(await aliases()).toEqual([`WR-AMZ->${wrench}`]);
+	});
+
+	test("a rename can still trade a SKU between alias and SKU in one go", async () => {
+		const r = await renameProductSku(db, wrench, "WRENCH-10");
+		await renameProductSku(db, wrench, "wrench");
+		expect(await skuOf(wrench)).toBe("wrench");
+		expect(await aliases()).toEqual([`WRENCH-10->${wrench}`]);
+		await renameProductSku(db, wrench, "WRENCH-10");
+		await expect(undoSkuRename(db, r)).resolves.toBeDefined();
+		expect(await skuOf(wrench)).toBe("WRENCH");
 	});
 });

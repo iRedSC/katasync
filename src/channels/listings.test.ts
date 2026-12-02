@@ -2,7 +2,7 @@ import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, test } from "vitest";
 import type { Db } from "#/db/client";
 import * as schema from "#/db/schema";
-import { createProduct, createTestDb } from "#/test/db";
+import { createProduct, createTestDb, legacySkuTwins } from "#/test/db";
 import {
 	autoMapListings,
 	type ChannelListing,
@@ -197,8 +197,7 @@ describe("matching by SKU in different capitals", () => {
 	});
 
 	test("leaves it for a person when two products would match", async () => {
-		await createProduct(db, "AB-1", "simple");
-		await createProduct(db, "ab-1", "simple");
+		await legacySkuTwins(db, ["AB-1", "ab-1"]);
 		await syncListings(db, shopify, [listing("1", { externalSku: "Ab-1" })]);
 		expect(await autoMapListings(db)).toHaveLength(0);
 	});

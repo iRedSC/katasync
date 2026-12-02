@@ -95,3 +95,30 @@ test("renames a product's SKU", async () => {
 		aliases_dropped: [],
 	});
 });
+
+test("every settlement returns its undo, and reopening puts the change back", async () => {
+	const waiting = async () => (await tool("listing_sku_changes")).data;
+	for (const action of ["keep", "rename"] as const) {
+		const done = await tool("resolve_listing_sku_change", {
+			listing_id: listingId,
+			to: "BLADE-10",
+			action,
+		});
+		expect(done.isError).toBeFalsy();
+		expect(await waiting()).toEqual([]);
+
+		const undone = await tool("reopen_listing_sku_change", {
+			undo: done.data.undo,
+		});
+		expect(undone.isError).toBeFalsy();
+		expect(await waiting()).toMatchObject([
+			{ listing_id: listingId, from: "BLADE-OLD", to: "BLADE-10" },
+		]);
+		expect(await db.select().from(schema.productAliases)).toEqual([]);
+		const [product] = await db
+			.select({ sku: schema.products.sku })
+			.from(schema.products)
+			.where(eq(schema.products.id, blade));
+		expect(product.sku).toBe("BLADE");
+	}
+});
