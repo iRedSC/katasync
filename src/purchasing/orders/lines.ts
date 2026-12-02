@@ -161,7 +161,25 @@ export async function newLine(tx: Db, productId: number, supplierId: number) {
 		throw new PurchaseOrderError(
 			`${product.sku} is archived; restore it to order it`,
 		);
-	const [offer] = await tx
+	const { terms, unitCost } = await offerTerms(tx, productId, supplierId);
+	return {
+		kind: product.kind,
+		sku: product.sku,
+		terms,
+		// A tool set has no price of its own: sending replaces it with its
+		// parts, each at its own price.
+		unitCost: product.kind === "bundle" ? null : unitCost,
+	};
+}
+
+// The unit and price a new line takes from the supplier's terms: theirs, or
+// EACH with no price. What our stock averages isn't what they charge.
+export async function offerTerms(
+	db: Db,
+	productId: number,
+	supplierId: number,
+) {
+	const [offer] = await db
 		.select({
 			cost: supplierOffers.cost,
 			unit: supplierOffers.unit,
@@ -176,20 +194,14 @@ export async function newLine(tx: Db, productId: number, supplierId: number) {
 				eq(supplierOffers.supplierId, supplierId),
 			),
 		);
-	const packSize = offer?.packSize ?? 1;
 	return {
-		kind: product.kind,
-		sku: product.sku,
 		terms: {
 			unit: offer?.unit ?? "EACH",
-			packSize,
+			packSize: offer?.packSize ?? 1,
 			supplierCount: offer?.supplierCount ?? 1,
 			minimumQuantity: offer?.minimumQuantity ?? 1,
 		},
-		// The supplier's price, or none: what our stock averages isn't what
-		// they charge. A tool set has no price of its own: sending replaces it
-		// with its parts, each at its own price.
-		unitCost: product.kind === "bundle" ? null : (offer?.cost ?? null),
+		unitCost: offer?.cost ?? null,
 	};
 }
 

@@ -1,12 +1,13 @@
 import { addDays, type Day, dayFromParts, dayOf, partsOf } from "#/lib/period";
-import { type Discount, lineCents } from "./discount";
+import { type Discount, receiptUnitCost } from "./discount";
 
 // Spend with a supplier toward its tier thresholds (e.g. Gold at $80,000 a
 // year), on its own and free of the database so the sums can be tested.
 //
-// Each PO line counts once, at its quantity times its price less its
-// discounts, as the PO shows it; receipts only split it between what came
-// and what's still coming, so several deliveries (or an undone one) never
+// Each PO line counts once: each delivery at what its units cost after
+// discounts, as receiving values them (receiptUnitCost), so a discount that
+// came with one delivery comes off that delivery only; and what's still
+// coming at what the rest cost. Several deliveries (or an undone one) never
 // count a line twice. A PO counts from the day it was sent:
 //   received: units that came, on sent and closed POs.
 //   on order: what a sent PO still waits for, back orders included.
@@ -26,9 +27,10 @@ export type SpendLine = {
 	sentAt: Date | null;
 	quantity: number;
 	unitCost: number | null;
-	discounts: Discount[];
-	// Units of the line's unit that arrived so far.
-	received: number;
+	// receiptId: the delivery a discount came with, or null for the line's.
+	discounts: (Discount & { receiptId: number | null })[];
+	// Deliveries standing (not undone), in the line's unit.
+	receipts: { id: number; quantity: number }[];
 };
 
 export type SpendCharge = {
@@ -62,16 +64,25 @@ export function periodDays(period: TierPeriod, today: Day) {
 const daysBetween = (from: Day, to: Day) =>
 	Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000) + 1;
 
-// A line's cents split into what came and what hasn't, the two adding up
-// to the line. Discounts spread over its units evenly.
+// A line's cents split into what came and what hasn't.
 function split(l: SpendLine) {
-	const cents = lineCents(l, l.discounts);
-	if (cents === null || l.quantity <= 0)
-		return { priced: cents !== null || l.quantity <= 0, came: 0, coming: 0 };
-	const came = Math.round(
-		(cents * Math.min(Math.max(l.received, 0), l.quantity)) / l.quantity,
-	);
-	return { priced: true, came, coming: cents - came };
+	if (l.quantity <= 0) return { priced: true, came: 0, coming: 0 };
+	if (l.unitCost === null) return { priced: false, came: 0, coming: 0 };
+	const line = { quantity: l.quantity, unitCost: l.unitCost };
+	const worth = (receipt: { id: number; quantity: number }) =>
+		Math.round(
+			receipt.quantity *
+				receiptUnitCost({ line, discounts: l.discounts, receipt }) *
+				100,
+		);
+	const received = l.receipts.reduce((n, r) => n + r.quantity, 0);
+	const left = Math.max(l.quantity - received, 0);
+	return {
+		priced: true,
+		came: l.receipts.reduce((n, r) => n + worth(r), 0),
+		// As a delivery with no discount of its own: no receipt is id 0.
+		coming: left === 0 ? 0 : worth({ id: 0, quantity: left }),
+	};
 }
 
 export type TierSpend = ReturnType<typeof tierSpend>;

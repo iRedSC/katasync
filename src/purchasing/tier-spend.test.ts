@@ -9,14 +9,18 @@ const day = (s: string) => {
 };
 // Noon in New York on Dec 3, 2026.
 const now = new Date("2026-12-03T17:00:00Z");
-const line = (over: Partial<SpendLine>): SpendLine => ({
+// received: units that came, in one delivery.
+const line = ({
+	received = 0,
+	...over
+}: Partial<SpendLine> & { received?: number }): SpendLine => ({
 	purchaseOrderId: 1,
 	status: "sent",
 	sentAt: new Date("2026-06-01T15:00:00Z"),
 	quantity: 10,
 	unitCost: 100,
 	discounts: [],
-	received: 0,
+	receipts: received > 0 ? [{ id: 1, quantity: received }] : [],
 	...over,
 });
 const gold = { name: "Gold", amount: 80_000 };
@@ -120,11 +124,23 @@ describe("tierSpend", () => {
 			lines: [
 				line({
 					received: 10,
-					discounts: [{ units: "rest", off: { kind: "percent", percent: 10 } }],
+					discounts: [
+						{
+							units: "rest",
+							off: { kind: "percent", percent: 10 },
+							receiptId: null,
+						},
+					],
 				}),
 				line({
 					unitCost: 20,
-					discounts: [{ units: 1, off: { kind: "percent", percent: 100 } }],
+					discounts: [
+						{
+							units: 1,
+							off: { kind: "percent", percent: 100 },
+							receiptId: null,
+						},
+					],
 				}),
 				line({ purchaseOrderId: 9, status: "cancelled" }),
 			],
@@ -134,6 +150,34 @@ describe("tierSpend", () => {
 			onOrder: 18_000,
 			notCounted: 25_000,
 		});
+	});
+
+	it("takes a discount that came with a delivery off that delivery only", () => {
+		// 10 ordered at $100; 5 came, all free.
+		const free = (status: SpendLine["status"]) =>
+			line({
+				status,
+				receipts: [{ id: 7, quantity: 5 }],
+				discounts: [
+					{ units: 5, off: { kind: "percent", percent: 100 }, receiptId: 7 },
+				],
+			});
+		const closed = tierSpend({
+			period: year,
+			tiers: [],
+			now,
+			charges: [],
+			lines: [free("closed")],
+		});
+		expect(closed.cents).toMatchObject({ received: 0, onOrder: 0, spent: 0 });
+		const sent = tierSpend({
+			period: year,
+			tiers: [],
+			now,
+			charges: [],
+			lines: [free("sent")],
+		});
+		expect(sent.cents).toMatchObject({ received: 0, onOrder: 50_000 });
 	});
 
 	it("shows drafts apart from what's been sent", () => {

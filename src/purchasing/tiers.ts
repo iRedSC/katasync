@@ -1,6 +1,19 @@
-import { and, asc, eq, gte, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import {
+	and,
+	asc,
+	eq,
+	gt,
+	gte,
+	inArray,
+	isNull,
+	ne,
+	or,
+	sql,
+} from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import type { Db } from "#/db/client";
 import {
+	products,
 	purchaseOrderCharges,
 	purchaseOrderDiscounts,
 	purchaseOrderLines,
@@ -10,7 +23,7 @@ import {
 	suppliers,
 } from "#/db/schema";
 import { discountOf } from "./discount";
-import { PurchaseOrderError } from "./orders";
+import { linesOnceSent, PurchaseOrderError } from "./orders";
 import {
 	type SpendLine,
 	type Tier,
@@ -137,7 +150,8 @@ export async function tierSpendOf(
 				).map((r) => r.id)
 			: supplierIds;
 	if (ids.length === 0) return [];
-	const [found, tiers, lines, discounts, charges] = await Promise.all([
+	const undo = alias(purchaseOrderReceipts, "undo");
+	const [found, tiers, rows, receipts, discounts, charges] = await Promise.all([
 		db
 			.select({
 				id: suppliers.id,
@@ -156,8 +170,6 @@ export async function tierSpendOf(
 			})
 			.from(supplierSpendTiers)
 			.where(inArray(supplierSpendTiers.supplierId, ids)),
-		// One row per line: receipts are summed apart, so a line delivered
-		// in several boxes is still one line.
 		db
 			.select({
 				lineId: purchaseOrderLines.id,
@@ -167,20 +179,47 @@ export async function tierSpendOf(
 				sentAt: purchaseOrders.sentAt,
 				quantity: purchaseOrderLines.quantity,
 				unitCost: purchaseOrderLines.unitCost,
-				received: sql<number>`coalesce((select sum(${purchaseOrderReceipts.quantity}) from ${purchaseOrderReceipts} where ${purchaseOrderReceipts.lineId} = ${purchaseOrderLines.id}), 0)::int`,
+				set: sql<boolean>`${products.kind} = 'bundle'`,
 			})
 			.from(purchaseOrderLines)
 			.innerJoin(
 				purchaseOrders,
 				eq(purchaseOrders.id, purchaseOrderLines.purchaseOrderId),
 			)
+			.innerJoin(products, eq(products.id, purchaseOrderLines.productId))
 			.where(spending(ids, now)),
+		// Each delivery apart, as it was valued: a discount can come with one.
+		db
+			.select({
+				id: purchaseOrderReceipts.id,
+				lineId: purchaseOrderReceipts.lineId,
+				quantity: purchaseOrderReceipts.quantity,
+			})
+			.from(purchaseOrderReceipts)
+			.innerJoin(
+				purchaseOrderLines,
+				eq(purchaseOrderLines.id, purchaseOrderReceipts.lineId),
+			)
+			.innerJoin(
+				purchaseOrders,
+				eq(purchaseOrders.id, purchaseOrderLines.purchaseOrderId),
+			)
+			.leftJoin(undo, eq(undo.undoesId, purchaseOrderReceipts.id))
+			.where(
+				and(
+					spending(ids, now),
+					gt(purchaseOrderReceipts.quantity, 0),
+					isNull(undo.id),
+				),
+			)
+			.orderBy(purchaseOrderReceipts.id),
 		db
 			.select({
 				lineId: purchaseOrderDiscounts.lineId,
 				units: purchaseOrderDiscounts.units,
 				percent: purchaseOrderDiscounts.percent,
 				amount: purchaseOrderDiscounts.amount,
+				receiptId: purchaseOrderDiscounts.receiptId,
 			})
 			.from(purchaseOrderDiscounts)
 			.innerJoin(
@@ -210,6 +249,31 @@ export async function tierSpendOf(
 	const byLine = new Map<number, SpendLine["discounts"]>();
 	for (const { lineId, ...d } of discounts.map(discountOf))
 		byLine.set(lineId, [...(byLine.get(lineId) ?? []), d]);
+	const receiptsOf = new Map<number, SpendLine["receipts"]>();
+	for (const { lineId, ...r } of receipts)
+		receiptsOf.set(lineId, [...(receiptsOf.get(lineId) ?? []), r]);
+	// A draft's tool sets have no price until sending turns them into their
+	// parts, so a draft with sets counts as it will be sent.
+	const withSets = [
+		...new Set(
+			rows.flatMap((r) =>
+				r.set && r.status === "draft" ? [r.purchaseOrderId] : [],
+			),
+		),
+	];
+	const sent = new Map(
+		await Promise.all(
+			withSets.map(async (id) => [id, await linesOnceSent(db, id)] as const),
+		),
+	);
+	const lines = [
+		...rows.filter((r) => !sent.has(r.purchaseOrderId)),
+		...[...sent].flatMap(([id, projected]) => {
+			const po = rows.find((r) => r.purchaseOrderId === id);
+			if (!po) return [];
+			return projected.map((l) => ({ ...po, ...l, lineId: l.id }));
+		}),
+	];
 	return found
 		.sort((a, b) => a.name.localeCompare(b.name))
 		.map((s) => ({
@@ -219,9 +283,14 @@ export async function tierSpendOf(
 				tiers: tiers.filter((t) => t.supplierId === s.id),
 				lines: lines
 					.filter((l) => l.supplierId === s.id)
-					.map(({ lineId, supplierId: _, ...l }) => ({
-						...l,
-						discounts: byLine.get(lineId) ?? [],
+					.map((l) => ({
+						purchaseOrderId: l.purchaseOrderId,
+						status: l.status,
+						sentAt: l.sentAt,
+						quantity: l.quantity,
+						unitCost: l.unitCost,
+						discounts: l.lineId === null ? [] : (byLine.get(l.lineId) ?? []),
+						receipts: l.lineId === null ? [] : (receiptsOf.get(l.lineId) ?? []),
 					})),
 				charges: charges.filter((c) => c.supplierId === s.id),
 				now,

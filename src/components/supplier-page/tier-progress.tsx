@@ -126,6 +126,13 @@ function Progress({ s }: { s: Spend }) {
 				</span>
 				{onOrder > 0 && <span>{money(onOrder)} still coming</span>}
 				{drafts > 0 && <span>{money(drafts)} in drafts</span>}
+				{s.unpriced > 0 && (
+					<Tip content="No price yet, so counted as $0">
+						<span className="text-warning-text underline decoration-dotted">
+							{s.unpriced} {s.unpriced === 1 ? "line" : "lines"} unpriced
+						</span>
+					</Tip>
+				)}
 				{notCounted > 0 && (
 					<Tip content="Freight, duty and fees don't count toward a tier">
 						<span className="underline decoration-dotted">

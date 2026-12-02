@@ -13,8 +13,10 @@ export type PriceListRow = {
 	description?: string | null;
 	// Per the supplier's unit. Null when the list gives none.
 	cost: number | null;
-	// How many one of their units holds, when the list says.
-	packSize?: number | null;
+	// How many one of their units holds, when the list says. Text is what a
+	// list gave that couldn't be read as one, kept so the row is refused
+	// rather than read as giving none.
+	packSize?: number | string | null;
 	unit?: string | null;
 	msrp?: number | null;
 	// Our SKU, when the list or whoever checked it says which product it is.
@@ -107,6 +109,8 @@ function rowProblem(row: PriceListRow): string | null {
 	if (row.supplierSku.trim() === "") return "No part number";
 	if (row.cost !== null && !(Number.isFinite(row.cost) && row.cost >= 0))
 		return `Price can't be ${row.cost}`;
+	if (typeof row.packSize === "string")
+		return `Pack size can't be "${row.packSize}"`;
 	if (
 		row.packSize != null &&
 		!(Number.isInteger(row.packSize) && row.packSize > 0)
@@ -256,7 +260,10 @@ export function planPriceList(input: {
 				ours: holder.sku,
 				pattern: null,
 			};
-		if (row.packSize != null && row.packSize !== offer.supplierCount)
+		if (
+			typeof row.packSize === "number" &&
+			row.packSize !== offer.supplierCount
+		)
 			return {
 				...base,
 				kind: "unit",
@@ -363,6 +370,18 @@ export function followedPrice(
 	const now = priceAt({ cost: to, breaks }, line.quantity);
 	return sameCost(now, line.unitCost) ? undefined : now;
 }
+
+// A draft line a list (or its undo) left at its price, and why.
+export type KeptLine = {
+	purchaseOrderId: number;
+	lineId: number;
+	sku: string;
+	why: string;
+};
+
+// For people: "CAN-H9100 on PO 1001: Priced again since; ...".
+export const describeKept = (lines: KeptLine[]) =>
+	lines.map((l) => `${l.sku} on PO ${l.purchaseOrderId}: ${l.why}`).join("; ");
 
 export const planCounts = (plan: PriceListPlan) => {
 	const out: Record<RowPlan["kind"], number> = {
