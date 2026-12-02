@@ -1,7 +1,9 @@
 import { createServerFn } from "@tanstack/react-start";
 import { type } from "arktype";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { listingDisagreements } from "#/channels/listing-checks";
 import { listingSold } from "#/channels/listing-edits";
+import { sellerListingUrl } from "#/channels/listing-urls";
 import { getDb } from "#/db/client";
 import {
 	costEntries,
@@ -199,30 +201,32 @@ export const getProductDetail = createServerFn({ method: "GET" })
 						.select({ id: products.id, sku: products.sku })
 						.from(products)
 						.where(eq(products.id, tiedId));
-		const [availability, abc, sets, partShelves, pastUse] = await Promise.all([
-			getAvailability(
-				db,
-				[product.id, ...partIds, ...(tied ? [tied.id] : [])],
-				online,
-			),
-			abcClasses(db),
-			membershipOf(db, product.id),
-			// Each part on each of our shelves, so assembling a kit offers only
-			// what the shelf can build.
-			partIds.length > 0 && product.kind === "kit"
-				? db
-						.select({
-							productId: stockLevels.productId,
-							locationId: stockLevels.locationId,
-							onHand: stockLevels.onHand,
-						})
-						.from(stockLevels)
-						.innerJoin(locations, eq(locations.id, stockLevels.locationId))
-						.where(and(inArray(stockLevels.productId, partIds), isOurs))
-				: [],
-			// Only an archived product offers Delete, so only it is asked.
-			product.archivedAt ? productHistory(db, product.id) : null,
-		]);
+		const [availability, abc, sets, partShelves, pastUse, flags] =
+			await Promise.all([
+				getAvailability(
+					db,
+					[product.id, ...partIds, ...(tied ? [tied.id] : [])],
+					online,
+				),
+				abcClasses(db),
+				membershipOf(db, product.id),
+				// Each part on each of our shelves, so assembling a kit offers only
+				// what the shelf can build.
+				partIds.length > 0 && product.kind === "kit"
+					? db
+							.select({
+								productId: stockLevels.productId,
+								locationId: stockLevels.locationId,
+								onHand: stockLevels.onHand,
+							})
+							.from(stockLevels)
+							.innerJoin(locations, eq(locations.id, stockLevels.locationId))
+							.where(and(inArray(stockLevels.productId, partIds), isOurs))
+					: [],
+				// Only an archived product offers Delete, so only it is asked.
+				product.archivedAt ? productHistory(db, product.id) : null,
+				listingDisagreements(db, { productId: product.id }),
+			]);
 		// Tool sets rank among themselves (see AbcResult.sets).
 		const ranking = product.kind === "bundle" ? abc.sets : abc.classes;
 		const rank = ranking.get(product.id);
@@ -242,7 +246,13 @@ export const getProductDetail = createServerFn({ method: "GET" })
 			sets,
 			stock,
 			aliases: aliases.map((a) => a.alias),
-			listings: productListings,
+			// Each listing with what looks off about it, if anything.
+			listings: productListings.map((l) => ({
+				...l,
+				sellerUrl: sellerListingUrl(l),
+				disagreements:
+					flags.find((f) => f.listingId === l.id)?.disagreements ?? [],
+			})),
 			history,
 			costHistory: await costHistory,
 			available: availability.get(product.id) ?? 0,

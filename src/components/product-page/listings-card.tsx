@@ -1,6 +1,25 @@
-import { ArrowRightLeft, MoreHorizontal, Trash2, Unlink } from "lucide-react";
+import {
+	ArrowRightLeft,
+	Check,
+	ExternalLink,
+	MoreHorizontal,
+	RefreshCw,
+	Replace,
+	Trash2,
+	Unlink,
+	Upload,
+} from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { toast } from "sonner";
+import { skuChangeBlocked } from "#/channels/sku-support";
+import {
+	Changed,
+	DisagreementBadges,
+	type JustChanged,
+	resyncListing,
+	SkuPushForm,
+	useJustChanged,
+} from "#/components/listing-actions";
 import { Badge, Card } from "#/components/page";
 import {
 	Popover,
@@ -15,6 +34,7 @@ import { cn } from "#/lib/utils";
 import type { ProductDetail } from "#/server/catalog";
 import {
 	deleteListing,
+	markListingRight,
 	relinkListing,
 	unlinkListing,
 } from "#/server/catalog/listing-fixes";
@@ -111,9 +131,44 @@ async function remove(p: Product, l: Listing) {
 	if (r) toast.success(`${l.title} deleted`);
 }
 
+// Its flags stop showing until the listing changes; undo shows them again.
+async function markRight(p: Product, l: Listing) {
+	const checks = l.disagreements.map((d) => d.check);
+	const setRight = (right: boolean) =>
+		Promise.all(
+			checks.map((check) =>
+				markListingRight({ data: { listingId: l.id, check, right } }),
+			),
+		);
+	const flags = (list: Listing["disagreements"]) =>
+		productData.patch(p.id, (d) => ({
+			...d,
+			listings: d.listings.map((x) =>
+				x.id === l.id ? { ...x, disagreements: list } : x,
+			),
+		}));
+	const r = await optimism.change({
+		label: `Marking ${l.title} right`,
+		patch: flags([]),
+		send: () => setRight(true),
+	});
+	if (!r) return;
+	offerUndo(`${l.title} looks right`, {
+		undo: async () => {
+			const undone = await optimism.change({
+				label: `Flagging ${l.title} again`,
+				patch: flags(l.disagreements),
+				send: () => setRight(false),
+			});
+			return undone && `${l.title} flagged again`;
+		},
+	});
+}
+
 // Where the product sells, each listing fixable from here: unlink it,
 // move it to the product it really sells, or delete one that's gone.
 export function ListingsCard({ d }: { d: ProductDetail }) {
+	const lit = useJustChanged();
 	return (
 		<Card
 			title="Sales channels"
@@ -128,7 +183,12 @@ export function ListingsCard({ d }: { d: ProductDetail }) {
 							key={l.id}
 							className="flex items-center gap-2 border-t px-4 py-2 first:border-t-0"
 						>
-							<div className="min-w-0 flex-1">
+							<Changed
+								as="div"
+								at={lit.at(l.id, "current")}
+								tone="confirmed"
+								className="-my-1 -ml-2 min-w-0 flex-1 px-2 py-1"
+							>
 								<div className="flex items-center gap-2">
 									<span>{channelName(l.channel)}</span>
 									{l.fulfillment === "fba" && (
@@ -136,18 +196,39 @@ export function ListingsCard({ d }: { d: ProductDetail }) {
 									)}
 									{l.goneAt && (
 										<Tip content="No longer on the channel">
-											<span>
+											<Changed at={lit.at(l.id, "gone")}>
 												<Badge tone="warning">Gone</Badge>
-											</span>
+											</Changed>
 										</Tip>
 									)}
+									<DisagreementBadges list={l.disagreements} />
 								</div>
 								<div className="truncate text-xs text-muted-foreground">
-									{l.externalSku ? `${l.externalSku} · ` : ""}
-									{l.title}
+									{l.externalSku && (
+										<>
+											<Changed at={lit.at(l.id, "sku")} className="font-mono">
+												{l.externalSku}
+											</Changed>
+											{" · "}
+										</>
+									)}
+									<Changed at={lit.at(l.id, "title")}>{l.title}</Changed>
 								</div>
-							</div>
-							<ListingMenu p={d.product} aliases={d.aliases} l={l} />
+							</Changed>
+							{l.sellerUrl && (
+								<Tip content={`Open on ${channelName(l.channel)}`}>
+									<a
+										href={l.sellerUrl}
+										target="_blank"
+										rel="noreferrer"
+										aria-label={`Open ${l.title} on ${channelName(l.channel)}`}
+										className="rounded-md p-1 text-muted-foreground hover:bg-surface hover:text-foreground"
+									>
+										<ExternalLink className="size-4" />
+									</a>
+								</Tip>
+							)}
+							<ListingMenu p={d.product} aliases={d.aliases} l={l} lit={lit} />
 						</li>
 					))}
 					{d.aliases.length > 0 && (
@@ -165,18 +246,21 @@ function ListingMenu({
 	p,
 	aliases,
 	l,
+	lit,
 }: {
 	p: Product;
 	aliases: string[];
 	l: Listing;
+	lit: JustChanged;
 }) {
 	const [open, setOpen] = useState(false);
-	const [relinking, setRelinking] = useState(false);
+	const [mode, setMode] = useState<"menu" | "relink" | "sku">("menu");
 	const stays = rematches(p, aliases, l);
 	const deletable = l.goneAt !== null && !l.sold;
+	const skuBlocked = skuChangeBlocked(l);
 	const close = () => {
 		setOpen(false);
-		setRelinking(false);
+		setMode("menu");
 	};
 	return (
 		<Popover open={open} onOpenChange={(o) => (o ? setOpen(true) : close())}>
@@ -186,8 +270,19 @@ function ListingMenu({
 			>
 				<MoreHorizontal className="size-4" />
 			</PopoverTrigger>
-			<PopoverContent className={relinking ? "w-96 p-0" : "w-56"}>
-				{relinking ? (
+			<PopoverContent
+				className={
+					mode === "relink" ? "w-96 p-0" : mode === "sku" ? "w-72" : "w-56"
+				}
+			>
+				{mode === "sku" ? (
+					<SkuPushForm
+						listing={l}
+						suggested={l.externalSku === p.sku ? (l.externalSku ?? "") : p.sku}
+						lit={lit}
+						onDone={close}
+					/>
+				) : mode === "relink" ? (
 					<ProductSearch
 						autoFocus
 						placeholder="Sells which product? SKU or name"
@@ -202,14 +297,51 @@ function ListingMenu({
 							close();
 							void relink(p, l, x.sku);
 						}}
-						onEscape={() => setRelinking(false)}
+						onEscape={() => setMode("menu")}
 					/>
 				) : (
 					<ul>
-						<MenuItem onSelect={() => setRelinking(true)}>
+						<MenuItem onSelect={() => setMode("relink")}>
 							<ArrowRightLeft />
 							Relink to another product
 						</MenuItem>
+						<MenuItem
+							disabled={skuBlocked ?? false}
+							onSelect={() => setMode("sku")}
+						>
+							<Upload />
+							Change SKU on {channelName(l.channel)}
+						</MenuItem>
+						<MenuItem
+							onSelect={() => {
+								close();
+								void resyncListing(l, false, lit);
+							}}
+						>
+							<RefreshCw />
+							Re-sync from {channelName(l.channel)}
+						</MenuItem>
+						<MenuItem
+							disabled={l.goneAt !== null && "It's gone from the channel"}
+							onSelect={() => {
+								close();
+								void resyncListing(l, true, lit);
+							}}
+						>
+							<Replace />
+							Re-import fresh
+						</MenuItem>
+						{l.disagreements.length > 0 && (
+							<MenuItem
+								onSelect={() => {
+									close();
+									void markRight(p, l);
+								}}
+							>
+								<Check />
+								It's right
+							</MenuItem>
+						)}
 						<MenuItem
 							disabled={
 								stays &&
