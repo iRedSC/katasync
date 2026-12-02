@@ -210,6 +210,52 @@ export async function listingDisagreements(
 	return flagged;
 }
 
+// Everything listingDisagreements reads, hashed in the database: one scan,
+// no rows sent back. Any change to a matched listing, a product, an alias,
+// a mark, or which store is primary changes it.
+async function disagreementInputs(db: Db): Promise<string> {
+	const { rows } = (await db.execute(sql`select md5(concat(
+		(select string_agg((l.id, l.store_id, l.product_id, l.external_sku, l.title, l.gone_at)::text, ';' order by l.id)
+			from ${listings} l where l.product_id is not null), '|',
+		(select string_agg((p.id, p.sku, p.name, p.archived_at)::text, ';' order by p.id)
+			from ${products} p), '|',
+		(select string_agg((a.product_id, a.alias)::text, ';' order by a.product_id, a.alias)
+			from ${productAliases} a), '|',
+		(select string_agg((r.listing_id, r."check", r.product_id, r.external_sku, r.title)::text, ';' order by r.listing_id, r."check")
+			from ${listingCheckReviews} r), '|',
+		(select string_agg(s.id::text, ',' order by s.id) from ${stores} s where s."primary")
+	)) as inputs`)) as unknown as { rows: { inputs: string }[] };
+	return rows[0].inputs;
+}
+
+// The flagged listings as of the inputs they were worked out from. Working
+// them out reads every matched listing and compares titles here, too much
+// for every page; the hash is cheap and never lets a stale answer through.
+let flaggedMemo: { inputs: string; ids: number[] } | null = null;
+
+export async function flaggedListingIds(db: Db): Promise<number[]> {
+	const inputs = await disagreementInputs(db);
+	if (flaggedMemo?.inputs !== inputs)
+		flaggedMemo = {
+			inputs,
+			ids: (await listingDisagreements(db)).map((f) => f.listingId),
+		};
+	return flaggedMemo.ids;
+}
+
+// Listings a person should look at: SKU changes waiting for a decision and
+// listings that disagree with their product, each listing once.
+export async function countListingsToFix(db: Db): Promise<number> {
+	const [flagged, changed] = await Promise.all([
+		flaggedListingIds(db),
+		db
+			.select({ id: listings.id })
+			.from(listings)
+			.where(isNotNull(listings.skuChangedAt)),
+	]);
+	return new Set([...flagged, ...changed.map((c) => c.id)]).size;
+}
+
 // Marks listings' flags right as they are now, or (right false) takes the
 // mark back so they show again. All or none; only matched listings.
 export async function reviewListingChecks(

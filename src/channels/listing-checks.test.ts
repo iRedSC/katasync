@@ -5,6 +5,7 @@ import * as schema from "#/db/schema";
 import { createTestDb } from "#/test/db";
 import {
 	compareTitle,
+	countListingsToFix,
 	listingDisagreements,
 	reviewListingChecks,
 	titleOverlap,
@@ -154,5 +155,47 @@ describe("reviewListingChecks", () => {
 			]),
 		).rejects.toThrow(`Not a listing matched to a product: ${loose}`);
 		expect(await db.select().from(schema.listingCheckReviews)).toEqual([]);
+	});
+});
+
+// The sidebar's "Listings to fix": each listing a person should look at,
+// once, whether its SKU change waits for a decision, it disagrees with its
+// product, or both.
+describe("countListingsToFix", () => {
+	test("counts disagreements and SKU changes, each listing once, and follows marks", async () => {
+		expect(await countListingsToFix(db)).toBe(0);
+		// Disagrees only.
+		const painters = await listed(ebay, null, "Painters Pole");
+		// A SKU change waiting, which also disagrees by SKU.
+		const drifted = await listed(shopify, "CAN-H9300", "NyCor H9300 Adapter");
+		await syncListings(db, shopify, [
+			{
+				externalId: `${shopify}-CAN-H9300-NyCor H9300 Adapter`,
+				externalSku: "CAN-H9200",
+				title: "NyCor H9300 Adapter",
+				fulfillment: "merchant",
+			},
+		]);
+		const [row] = await db
+			.select()
+			.from(schema.listings)
+			.where(eq(schema.listings.id, drifted));
+		expect(row.skuChangedAt).not.toBeNull();
+		expect(await countListingsToFix(db)).toBe(2);
+
+		await reviewListingChecks(db, [{ listingId: painters, check: "title" }]);
+		expect(await countListingsToFix(db)).toBe(1);
+		await reviewListingChecks(
+			db,
+			[{ listingId: painters, check: "title" }],
+			false,
+		);
+		expect(await countListingsToFix(db)).toBe(2);
+		// A product renamed to agree takes it off.
+		await db
+			.update(schema.products)
+			.set({ name: "Painters Pole H9300" })
+			.where(eq(schema.products.id, adapter));
+		expect(await countListingsToFix(db)).toBe(1);
 	});
 });
