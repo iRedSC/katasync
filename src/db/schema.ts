@@ -1376,8 +1376,9 @@ export const orderCostReports = pgTable(
 		// in person. Otherwise a shipped order with no label cost is missing
 		// one.
 		noLabel: boolean().notNull().default(false),
-		// Its label figures are a stand-in until it catches up (Shopify's
-		// timeline, before its labels report has the order).
+		// Its label figures are a stand-in, or still to come, until it catches
+		// up (Shopify's timeline before its labels report has the order;
+		// TikTok's estimate before settlement, which has no labels).
 		labelsPending: boolean().notNull().default(false),
 		// A fallback never replaces authoritative label figures, a $0 one
 		// included (src/orders/charges.ts).

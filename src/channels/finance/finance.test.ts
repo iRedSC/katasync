@@ -15,7 +15,11 @@ import {
 	shippingLabelsQuery,
 	shopifyCharges,
 } from "./shopify";
-import { type TiktokSkuTransaction, tiktokCharges } from "./tiktok";
+import {
+	type TiktokSkuTransaction,
+	tiktokCharges,
+	tiktokEstimateCharges,
+} from "./tiktok";
 
 // Shapes as the marketplaces answered for real orders in October 2026.
 
@@ -389,8 +393,12 @@ describe("TikTok", () => {
 	test("fees and the label TikTok bought, without the buyer's shipping", () => {
 		expect(tiktokCharges([row])).toEqual([
 			{ kind: "fee", description: "Referral fee", amount: 1.96 },
-			{ kind: "fee", description: "Smart promotion fee", amount: 1.14 },
-			{ kind: "fee", description: "Campaign period fee sp", amount: 0.49 },
+			{ kind: "fee", description: "Smart Promotion fee", amount: 1.14 },
+			{
+				kind: "fee",
+				description: "Smart Promotion campaign period fee",
+				amount: 0.49,
+			},
 			{ kind: "label", description: "Actual shipping fee", amount: 11.12 },
 		]);
 	});
@@ -417,6 +425,38 @@ describe("TikTok", () => {
 			description: "Refund subtotal before discount",
 			amount: 24.87,
 		});
+	});
+
+	test("an unsettled order's estimate, without the sales tax TikTok passes on", () => {
+		// TikTok's estimate for order 577729285326868517, the day it was placed.
+		const charges = tiktokEstimateCharges([
+			{
+				order_id: "577729285326868517",
+				est_fee_tax_amount: -42.88,
+				fee_tax_breakdown: {
+					fee: {
+						campaign_period_fee_sp_amount: "-8.22",
+						referral_fee_amount: "-24.66",
+						smart_promotion_fee_amount: "-10",
+					},
+					tax: {
+						sales_tax_amount: "-25.97",
+						sales_tax_payment_amount: "25.97",
+					},
+				},
+				revenue_breakdown: { subtotal_before_discount_amount: "410.97" },
+			},
+		]);
+		expect(charges).toEqual([
+			{
+				kind: "fee",
+				description: "Smart Promotion campaign period fee",
+				amount: 8.22,
+			},
+			{ kind: "fee", description: "Referral fee", amount: 24.66 },
+			{ kind: "fee", description: "Smart Promotion fee", amount: 10 },
+		]);
+		expect(total(charges)).toBe(42.88);
 	});
 
 	test("an amount that isn't a number fails the order", () => {
