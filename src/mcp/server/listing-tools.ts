@@ -2,23 +2,51 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import {
+	listingDisagreements,
+	reviewListingChecks,
+} from "#/channels/listing-checks";
+import {
 	deleteListings,
 	relinkListings,
 	unlinkListings,
 } from "#/channels/listing-edits";
+import { resyncListing } from "#/channels/listing-resync";
+import { pushListingSku } from "#/channels/listing-sku";
 import { setPrimaryStore } from "#/channels/primary-store";
 import type { Db } from "#/db/client";
 import { stores } from "#/db/schema";
-import { json, WRITE } from "./tool-shapes";
+import { json, READ, WRITE } from "./tool-shapes";
+
+const listingIds = z
+	.array(z.number().int().positive())
+	.min(1)
+	.describe("listings.id");
+const listingId = z.number().int().positive().describe("listings.id");
+
+export const LISTING_READ_TOOLS = ["listing_disagreements"];
+
+export function registerListingReadTools(server: McpServer, db: Db) {
+	server.registerTool(
+		"listing_disagreements",
+		{
+			description:
+				"Live listings matched to a product that look like they sell something else, each with why: sku (its SKU isn't the product's or an alias) or title (score, the share of words it has in common with the product's name and its primary-store listing's title, 0 to 1; models when it names model numbers the product doesn't). Flags marked right are left out until the listing's SKU, title or product changes. With product_id, only that product's.",
+			inputSchema: { product_id: z.number().int().positive().optional() },
+			annotations: READ,
+		},
+		async ({ product_id }) =>
+			json(
+				await listingDisagreements(
+					db,
+					product_id === undefined ? {} : { productId: product_id },
+				),
+			),
+	);
+}
 
 // Changing listings already matched. match_listing (catalog-tools) handles
 // unmatched ones.
 export function registerListingTools(server: McpServer, db: Db) {
-	const listingIds = z
-		.array(z.number().int().positive())
-		.min(1)
-		.describe("listings.id");
-
 	server.registerTool(
 		"unlink_listings",
 		{
@@ -51,6 +79,61 @@ export function registerListingTools(server: McpServer, db: Db) {
 			annotations: { ...WRITE, destructiveHint: true },
 		},
 		async ({ listing_ids }) => json(await deleteListings(db, listing_ids)),
+	);
+
+	server.registerTool(
+		"mark_listings_right",
+		{
+			description:
+				"Marks listing_disagreements flags as right, all or none, so they stop showing until the listing's SKU, title or product changes; right false shows them again.",
+			inputSchema: {
+				listings: z
+					.array(
+						z.object({
+							listing_id: listingId,
+							check: z.enum(["sku", "title"]),
+						}),
+					)
+					.min(1),
+				right: z.boolean().default(true),
+			},
+			annotations: { ...WRITE, idempotentHint: true },
+		},
+		async ({ listings, right }) =>
+			json(
+				await reviewListingChecks(
+					db,
+					listings.map((l) => ({ listingId: l.listing_id, check: l.check })),
+					right,
+				),
+			),
+	);
+
+	server.registerTool(
+		"push_listing_sku",
+		{
+			description:
+				"Changes a listing's SKU on its channel (Shopify, eBay, TikTok; Amazon SKUs can't change), then here once the channel takes it, keeping its product. On eBay a listing is keyed by its SKU, so it comes back with a new listing_id and the old one stays, gone, for its past orders; only a whole item's own SKU can change there. Refused, saying why, if the channel refuses; with no clear answer, resync_listing shows whether it took. Changes the marketplace: ask the user first. Undo by pushing the old SKU.",
+			inputSchema: { listing_id: listingId, sku: z.string().min(1) },
+			annotations: { ...WRITE, openWorldHint: true },
+		},
+		async ({ listing_id, sku }) =>
+			json(await pushListingSku(db, listing_id, sku)),
+	);
+
+	server.registerTool(
+		"resync_listing",
+		{
+			description:
+				"Reads one listing from its channel now and records it as a sync would (title, SKU, status, Shopify filing, a photo for a product without one; a new SKU loses its product and is matched again), or marks it gone if the channel no longer lists it. Returns outcome (current, updated, gone, replaced) and each field changed. replace deletes it here first and imports it fresh with a new listing_id, keeping its product unless the SKU changed; refused if the channel no longer lists it. Past orders stay linked either way.",
+			inputSchema: {
+				listing_id: listingId,
+				replace: z.boolean().default(false),
+			},
+			annotations: WRITE,
+		},
+		async ({ listing_id, replace }) =>
+			json(await resyncListing(db, listing_id, { replace })),
 	);
 
 	server.registerTool(

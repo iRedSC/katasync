@@ -13,7 +13,11 @@ import {
 	registerInvoiceReadTools,
 	registerInvoiceTools,
 } from "./server/invoice-tools";
-import { registerListingTools } from "./server/listing-tools";
+import {
+	LISTING_READ_TOOLS,
+	registerListingReadTools,
+	registerListingTools,
+} from "./server/listing-tools";
 import {
 	registerMailRuleReadTools,
 	registerMailRuleWriteTools,
@@ -74,6 +78,7 @@ export const READ_TOOLS = new Set([
 	"mail_rules",
 	"email_templates",
 	...REPAIR_READ_TOOLS,
+	...LISTING_READ_TOOLS,
 ]);
 
 export function buildServer(db: Db, access: { canWrite: boolean }) {
@@ -91,6 +96,7 @@ export function buildServer(db: Db, access: { canWrite: boolean }) {
 	registerMailRuleReadTools(server, db);
 	registerSettingsReadTools(server, db);
 	registerRepairReadTools(server, db);
+	registerListingReadTools(server, db);
 	if (access.canWrite) registerWriteTools(server, db);
 	return server;
 }
