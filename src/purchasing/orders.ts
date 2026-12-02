@@ -44,7 +44,11 @@ export {
 	addSetToOtherDrafts,
 	skipSetPart,
 } from "#/purchasing/orders/set-part-edits";
-export { partsOfSets, setPartsOf } from "#/purchasing/orders/set-parts";
+export {
+	linesOnceSent,
+	partsOfSets,
+	setPartsOf,
+} from "#/purchasing/orders/set-parts";
 export {
 	applySettings,
 	previewSettings,
