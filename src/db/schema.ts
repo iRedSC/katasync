@@ -638,11 +638,34 @@ export const listings = pgTable(
 		// gone from the channel. Cleared if it comes back. Set only by
 		// markGoneListings in src/channels/listings.ts.
 		goneAt: timestamp({ withTimezone: true }),
+		// Set while the channel reports a SKU for this matched listing that
+		// doesn't name its product: when that was seen, and the SKU it had
+		// before (null when it had none). It keeps its product meanwhile and
+		// nothing remaps it until someone decides (src/channels/sku-changes.ts).
+		skuChangedAt: timestamp({ withTimezone: true }),
+		skuChangedFrom: text(),
 		updatedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
 	},
 	(t) => [
 		unique("listings_store_external_id").on(t.storeId, t.externalId),
 		index("listings_product_idx").on(t.productId),
+		// Only a matched listing can drift from its product.
+		check(
+			"listings_sku_change_matched",
+			sql`${t.skuChangedAt} is null or ${t.productId} is not null`,
+		),
+		check(
+			"listings_sku_change_from_needs_at",
+			sql`${t.skuChangedFrom} is null or ${t.skuChangedAt} is not null`,
+		),
+		// A SKU back to what it was is no change.
+		check(
+			"listings_sku_change_differs",
+			sql`${t.skuChangedAt} is null or lower(nullif(btrim(${t.externalSku}), '')) is distinct from lower(nullif(btrim(${t.skuChangedFrom}), ''))`,
+		),
+		index("listings_sku_changed_idx")
+			.on(t.skuChangedAt)
+			.where(sql`${t.skuChangedAt} is not null`),
 	],
 );
 
