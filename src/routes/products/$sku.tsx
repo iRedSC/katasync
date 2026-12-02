@@ -10,7 +10,7 @@ import {
 	type Tone,
 	useBack,
 } from "#/components/page";
-import { MovementTable, ProductImage, SetsChip } from "#/components/product";
+import { MovementTable, SetsChip } from "#/components/product";
 import {
 	ArchiveButton,
 	ArchivedBadge,
@@ -25,6 +25,7 @@ import {
 } from "#/components/product-page/details-card";
 import { ListingsCard } from "#/components/product-page/listings-card";
 import { limits, PartsCard } from "#/components/product-page/parts-card";
+import { ProductPhoto, RefreshButton } from "#/components/product-page/photo";
 import { StockTable } from "#/components/product-page/stock-table";
 import { DetailSkeleton, FieldsCard, ListCard } from "#/components/skeleton";
 import { StockPosition } from "#/components/stock-position";
@@ -218,6 +219,7 @@ function ProductPage() {
 			actions={
 				<>
 					{p.archivedAt && d.deletable && <DeleteButton sku={p.sku} />}
+					<RefreshButton p={p} />
 					{p.archivedAt ? (
 						<RestoreButton productId={p.id} sku={p.sku} />
 					) : (
@@ -236,7 +238,7 @@ function ProductPage() {
 				<div className="flex min-w-0 flex-col gap-4">
 					<Card>
 						<div className="flex items-center gap-4">
-							<ProductImage src={p.imageUrl} className="size-24" />
+							<ProductPhoto p={p} />
 							<div className="min-w-0">
 								<p className="flex items-center gap-2 text-base font-semibold">
 									<span className="min-w-0">

@@ -36,11 +36,7 @@ function listing(
 }
 
 // Lists it on the store and matches it to the product.
-async function sells(
-	storeId: number,
-	productId: number,
-	l: ChannelListing,
-) {
+async function sells(storeId: number, productId: number, l: ChannelListing) {
 	await syncListings(db, storeId, [l]);
 	const [row] = await db
 		.select({ id: schema.listings.id })
@@ -129,10 +125,7 @@ describe("refreshProducts", () => {
 		});
 
 		// Undo puts every field back, the photo as chosen by hand again.
-		await updateProductDetails(db, h9200, {
-			...r.undo,
-			imageUrl: r.undo.imageUrl ?? null,
-		});
+		await updateProductDetails(db, h9200, r.undo);
 		expect(await product(h9200)).toMatchObject({
 			name: "can-h9200 (fix me)",
 			imageUrl: "https://kept.example/mine.jpg",
@@ -159,7 +152,13 @@ describe("refreshProducts", () => {
 
 		// The listing shows no photo or barcode, so the product keeps its own.
 		expect(await refreshProducts(db, ["CAN-H9200"])).toEqual([
-			{ sku: "CAN-H9200", outcome: "unchanged", store: "Shopify", skipped: [] },
+			{
+				sku: "CAN-H9200",
+				productId: h9200,
+				outcome: "unchanged",
+				store: "Shopify",
+				skipped: [],
+			},
 		]);
 		expect(await product(h9200)).toEqual(before);
 	});
@@ -303,7 +302,10 @@ describe("listing details", () => {
 		});
 		// A pass without details (another reader of the same store) keeps them.
 		await syncListings(db, shopify, [listing("X")]);
-		expect(await get()).toMatchObject({ barcode: "123", detailsReported: true });
+		expect(await get()).toMatchObject({
+			barcode: "123",
+			detailsReported: true,
+		});
 		await syncListings(db, shopify, [
 			listing("X", {
 				details: { imageUrl: null, barcode: null, variantTitle: null },

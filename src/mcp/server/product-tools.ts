@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { capabilityUrl } from "#/auth/capability-urls";
 import type { Db } from "#/db/client";
 import { assembleKits, disassembleKits } from "#/inventory/ledger";
 import { setRecipe } from "#/inventory/recipes";
@@ -9,14 +10,13 @@ import {
 	deleteProduct,
 	restoreProduct,
 } from "#/products/archive";
-import { capabilityUrl } from "#/auth/capability-urls";
 import { ProductError, updateProductDetails } from "#/products/details";
 import {
 	createProductPhotoLink,
 	MAX_PRODUCT_PHOTO_BYTES,
 } from "#/products/image";
-import { refreshProducts } from "#/products/refresh";
 import { setProductKind } from "#/products/kind";
+import { refreshProducts } from "#/products/refresh";
 import { pushProductsNow } from "#/stock-push/on-change";
 import type { StorePush } from "#/stock-push/push";
 import { ourLocation, productBySku } from "./lookups";
@@ -87,10 +87,7 @@ export function registerProductTools(server: McpServer, db: Db) {
 		},
 		async ({ sku }) => {
 			const product = await productBySku(db, sku);
-			const { token, expiresAt } = await createProductPhotoLink(
-				db,
-				product.id,
-			);
+			const { token, expiresAt } = await createProductPhotoLink(db, product.id);
 			const url = capabilityUrl("/api/uploads/product-photo/", token);
 			return json({
 				sku: product.sku,
@@ -112,9 +109,11 @@ export function registerProductTools(server: McpServer, db: Db) {
 		async ({ skus }) =>
 			json(
 				(await refreshProducts(db, skus)).map((r) => {
-					if (r.outcome !== "changed") return r;
-					const { undo: _undo, ...shown } = r;
-					return shown;
+					if (r.outcome === "refused") return r;
+					const { productId: _id, ...shown } = r;
+					if (shown.outcome === "unchanged") return shown;
+					const { undo: _undo, ...changed } = shown;
+					return changed;
 				}),
 			),
 	);

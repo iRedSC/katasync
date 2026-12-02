@@ -47,8 +47,7 @@ export async function imageAddress(db: Db, raw: string) {
 // Keeps an uploaded photo and returns the address a product shows it by.
 export async function addProductPhoto(db: Db, bytes: Uint8Array) {
 	const contentType = imageType(bytes);
-	if (!contentType)
-		throw new ProductError("Photos must be JPEG, PNG, or WebP");
+	if (!contentType) throw new ProductError("Photos must be JPEG, PNG, or WebP");
 	if (bytes.length > MAX_PRODUCT_PHOTO_BYTES)
 		throw new ProductError(
 			`Photos can be up to ${MAX_PRODUCT_PHOTO_BYTES / 1_000_000} MB; this one is ${(bytes.length / 1_000_000).toFixed(1)} MB`,

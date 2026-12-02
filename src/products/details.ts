@@ -40,8 +40,8 @@ type CostChange =
 // Whether a photo given is someone's choice, which syncs then leave alone.
 // Only undo says false, putting back a photo that came from a listing.
 type ImageChange =
-	| { imageUrl?: undefined; imageByHand?: never }
-	| { imageUrl: string | null; imageByHand?: boolean };
+	| { imageUrl?: string | null; imageByHand?: never }
+	| { imageUrl: string | null; imageByHand: boolean };
 
 // Changes only the given details. null clears one.
 export async function updateProductDetails(

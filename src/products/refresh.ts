@@ -26,20 +26,28 @@ export type RefreshUndo = {
 	name?: string;
 	variantName?: string | null;
 	barcode?: string | null;
-	imageUrl?: string | null;
-	imageByHand?: boolean;
-};
+} & (
+	| { imageUrl?: never; imageByHand?: never }
+	| { imageUrl: string | null; imageByHand: boolean }
+);
 
 export type Refresh =
 	| {
 			sku: string;
+			productId: number;
 			outcome: "changed";
 			store: string;
 			changes: FieldChange[];
 			skipped: Skip[];
 			undo: RefreshUndo;
 	  }
-	| { sku: string; outcome: "unchanged"; store: string; skipped: Skip[] }
+	| {
+			sku: string;
+			productId: number;
+			outcome: "unchanged";
+			store: string;
+			skipped: Skip[];
+	  }
 	| { sku: string; outcome: "refused"; reason: string };
 
 // Each product on its own, in the order given; one refused doesn't stop the
@@ -83,7 +91,9 @@ function refreshOne(db: Db, sku: string, store: Store) {
 
 		const changes: FieldChange[] = [];
 		const skipped: Skip[] = [];
-		const undo: RefreshUndo = {};
+		const undo: Omit<RefreshUndo, "imageUrl" | "imageByHand"> = {};
+		let imageBefore: { imageUrl: string | null; imageByHand: boolean } | null =
+			null;
 		const set: Partial<typeof products.$inferInsert> = {};
 
 		const name = cleanTitle(listing.title);
@@ -111,8 +121,10 @@ function refreshOne(db: Db, sku: string, store: Store) {
 				// The listing's now, so a later sync may fill it again if cleared.
 				set.imageUrl = image;
 				set.imageByHand = false;
-				undo.imageUrl = product.imageUrl;
-				undo.imageByHand = product.imageByHand;
+				imageBefore = {
+					imageUrl: product.imageUrl,
+					imageByHand: product.imageByHand,
+				};
 			}
 
 			const barcode = listing.barcode;
@@ -142,7 +154,11 @@ function refreshOne(db: Db, sku: string, store: Store) {
 			// Only a product in a group has a variant name; for the rest it's
 			// already in the listing's title.
 			const variant = listing.variantTitle;
-			if (variant && product.groupId !== null && variant !== product.variantName) {
+			if (
+				variant &&
+				product.groupId !== null &&
+				variant !== product.variantName
+			) {
 				changes.push({
 					field: "variantName",
 					before: product.variantName,
@@ -156,6 +172,7 @@ function refreshOne(db: Db, sku: string, store: Store) {
 		if (changes.length === 0)
 			return {
 				sku: product.sku,
+				productId: product.id,
 				outcome: "unchanged",
 				store: store.name,
 				skipped,
@@ -163,11 +180,12 @@ function refreshOne(db: Db, sku: string, store: Store) {
 		await tx.update(products).set(set).where(eq(products.id, product.id));
 		return {
 			sku: product.sku,
+			productId: product.id,
 			outcome: "changed",
 			store: store.name,
 			changes,
 			skipped,
-			undo,
+			undo: imageBefore ? { ...undo, ...imageBefore } : undo,
 		};
 	});
 }

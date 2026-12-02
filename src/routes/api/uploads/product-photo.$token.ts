@@ -13,12 +13,15 @@ export const Route = createFileRoute("/api/uploads/product-photo/$token")({
 					headers: { Allow: "POST" },
 				}),
 			POST: async ({ request, params }) => {
-				const [{ productForPhotoLink }, { productPhotoUploadResponse }, { getDb }] =
-					await Promise.all([
-						import("#/products/image"),
-						import("#/products/photo-upload"),
-						import("#/db/client"),
-					]);
+				const [
+					{ productForPhotoLink },
+					{ productPhotoUploadResponse },
+					{ getDb },
+				] = await Promise.all([
+					import("#/products/image"),
+					import("#/products/photo-upload"),
+					import("#/db/client"),
+				]);
 				const db = getDb();
 				const productId = await productForPhotoLink(db, params.token);
 				if (productId === null)

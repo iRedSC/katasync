@@ -9,10 +9,22 @@ import { setRecipe } from "#/inventory/recipes";
 import { createWholeSet } from "#/inventory/whole-sets";
 import { deleteProduct } from "#/products/archive";
 import { ProductError, updateProductDetails } from "#/products/details";
+import { refreshProducts } from "#/products/refresh";
 import { pushProductsNow } from "#/stock-push/on-change";
 
 // What staff change about a product on its page. Each calls the same core
 // function as Claude's tool for it, so the checks and refusals are the same.
+
+// A photo given, as updateProductDetails takes it: whose choice it is only
+// with the photo.
+function imageEdit(imageUrl?: string | null, imageByHand?: boolean) {
+	if (imageUrl === undefined) {
+		if (imageByHand !== undefined)
+			throw new ProductError("Whose photo it is needs the photo with it");
+		return {};
+	}
+	return imageByHand === undefined ? { imageUrl } : { imageUrl, imageByHand };
+}
 
 // Only the given fields change; null clears one (src/products/details.ts).
 export const updateProduct = createServerFn({ method: "POST" })
@@ -23,6 +35,9 @@ export const updateProduct = createServerFn({ method: "POST" })
 			"variantName?": "string | null",
 			"category?": "string | null",
 			"barcode?": "string | null",
+			"imageUrl?": "string | null",
+			// Only undo says false, putting back a photo a listing gave.
+			"imageByHand?": "boolean",
 			"unitCost?": "number >= 0 | null",
 			// When the cost was set, for undo putting an earlier one back.
 			"unitCostSetAt?": "string.date.iso",
@@ -32,17 +47,59 @@ export const updateProduct = createServerFn({ method: "POST" })
 			"heightIn?": "number > 0 | null",
 		}),
 	)
-	.handler(async ({ data: { productId, unitCostSetAt, ...details } }) => {
-		const { unitCost } = details;
-		if (unitCostSetAt === undefined)
-			await updateProductDetails(getDb(), productId, details);
-		else if (typeof unitCost === "number")
-			await updateProductDetails(getDb(), productId, {
-				...details,
-				unitCost,
-				unitCostSetAt: new Date(unitCostSetAt),
+	.handler(
+		async ({
+			data: { productId, unitCostSetAt, imageUrl, imageByHand, ...rest },
+		}) => {
+			const details = { ...rest, ...imageEdit(imageUrl, imageByHand) };
+			const { unitCost } = details;
+			if (unitCostSetAt === undefined)
+				await updateProductDetails(getDb(), productId, details);
+			else if (typeof unitCost === "number")
+				await updateProductDetails(getDb(), productId, {
+					...details,
+					unitCost,
+					unitCostSetAt: new Date(unitCostSetAt),
+				});
+			else throw new ProductError("A cost's date needs the cost with it");
+		},
+	);
+
+// Takes each product's name, photo, barcode, and variant name from its
+// primary-store listing (src/products/refresh.ts). Each answers on its own,
+// with the edit that undoes it.
+export const refreshFromListings = createServerFn({ method: "POST" })
+	.validator(type({ skus: type("string > 0").array().atLeastLength(1) }))
+	.handler(async ({ data }) => refreshProducts(getDb(), data.skus));
+
+// Puts back what refreshes changed, each product's edit as its refresh
+// answered it.
+export const undoRefreshes = createServerFn({ method: "POST" })
+	.validator(
+		type({
+			undos: type({
+				productId: "number.integer > 0",
+				edit: {
+					"name?": "string > 0",
+					"variantName?": "string | null",
+					"barcode?": "string | null",
+					"imageUrl?": "string | null",
+					"imageByHand?": "boolean",
+				},
+			})
+				.array()
+				.atLeastLength(1),
+		}),
+	)
+	.handler(async ({ data }) => {
+		const db = getDb();
+		for (const { productId, edit } of data.undos) {
+			const { imageUrl, imageByHand, ...rest } = edit;
+			await updateProductDetails(db, productId, {
+				...rest,
+				...imageEdit(imageUrl, imageByHand),
 			});
-		else throw new ProductError("A cost's date needs the cost with it");
+		}
 	});
 
 // Replaces what a kit or tool set is made of, the whole list at once. A tool

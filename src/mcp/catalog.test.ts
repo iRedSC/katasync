@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
+import { mapListing, syncListings } from "#/channels/listings";
 import type { Db } from "#/db/client";
 import * as schema from "#/db/schema";
-import { mapListing, syncListings } from "#/channels/listings";
 import { productForPhotoLink } from "#/products/image";
 import { productPhotoUploadResponse } from "#/products/photo-upload";
 import { createProduct } from "#/test/db";
