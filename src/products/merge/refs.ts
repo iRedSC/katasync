@@ -1,6 +1,7 @@
 import type { PgColumn, PgTable } from "drizzle-orm/pg-core";
 import { repairParts, repairs, repairTools } from "#/db/repair-schema";
 import {
+	listingSkuPushes,
 	listings,
 	orderLines,
 	orderReturns,
@@ -140,6 +141,13 @@ export const refs = {
 		],
 	),
 	"po_flags.product_id": ref(poFlags, poFlags.productId, [poFlags.id]),
+	// A push remembers the product its listing sold, so a sync can tell the
+	// SKU it pushed from a person's; the listing now sells the target.
+	"listing_sku_pushes.product_id": ref(
+		listingSkuPushes,
+		listingSkuPushes.productId,
+		[listingSkuPushes.id],
+	),
 } as const;
 
 export type RefName = keyof typeof refs;
