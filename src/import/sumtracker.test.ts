@@ -128,6 +128,17 @@ describe("planSumtrackerImport", () => {
 		);
 	});
 
+	test("refuses SKUs that differ only in capitals, which name one product", () => {
+		expect(() =>
+			planSumtrackerImport({
+				...fixture,
+				products: `${fixture.products}\n${product("box-s")}`,
+			}),
+		).toThrow(
+			"products.csv has box-s and BOX-S, one SKU in different capitals",
+		);
+	});
+
 	test("reports the line of a malformed row", () => {
 		expect(() =>
 			planSumtrackerImport({

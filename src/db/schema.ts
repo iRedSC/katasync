@@ -244,14 +244,22 @@ export const products = pgTable(
 );
 
 // Other seller SKUs that mean this product, e.g. an FBA listing's
-// "ECDT-12KIT-AMZ" for "ECDT-12KIT". Used to suggest listing mappings. An alias
-// must not equal any product SKU; src/import/sumtracker.ts checks this.
-export const productAliases = pgTable("product_aliases", {
-	alias: text().primaryKey(),
-	productId: integer()
-		.notNull()
-		.references(() => products.id),
-});
+// "ECDT-12KIT-AMZ" for "ECDT-12KIT", or its SKU before a rename. Matched in
+// any capitals. A SKU, in any capitals, names one product as its SKU or as
+// an alias: product_aliases_alias_key keeps aliases apart, and the
+// sku_namespace triggers (migration 0193) keep aliases and SKUs apart.
+export const productAliases = pgTable(
+	"product_aliases",
+	{
+		alias: text().primaryKey(),
+		productId: integer()
+			.notNull()
+			.references(() => products.id),
+	},
+	(t) => [
+		uniqueIndex("product_aliases_alias_key").on(sql`lower(btrim(${t.alias}))`),
+	],
+);
 
 // Recipe for kits and bundles. Which kinds may contain which is enforced in
 // src/inventory/recipes.ts.

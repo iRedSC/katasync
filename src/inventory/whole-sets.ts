@@ -2,6 +2,7 @@ import { and, eq, inArray, ne, sql } from "drizzle-orm";
 import type { Db } from "#/db/client";
 import { committedStock } from "#/db/quantity-schema";
 import { productComponents, products, stockLevels } from "#/db/schema";
+import { lockSku, skuHolder } from "#/products/sku";
 import { getRecipe, LedgerError, lockRecipe } from "./ledger/post";
 
 // Whole sets. A tool set has no stock of its own: it sells as its parts.
@@ -96,11 +97,9 @@ async function looseParts(
 async function freeSku(db: Db, setSku: string) {
 	for (let n = 1; ; n++) {
 		const sku = n === 1 ? `${setSku}-WHOLE` : `${setSku}-WHOLE-${n}`;
-		const [taken] = await db
-			.select({ id: products.id })
-			.from(products)
-			.where(sql`lower(${products.sku}) = lower(${sku})`);
-		if (!taken) return sku;
+		// Held until commit, so nothing else takes it meanwhile.
+		await lockSku(db, sku);
+		if (!(await skuHolder(db, sku))) return sku;
 	}
 }
 

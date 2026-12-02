@@ -1,4 +1,5 @@
 import { PGlite } from "@electric-sql/pglite";
+import { sql } from "drizzle-orm";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 import { drizzle } from "drizzle-orm/pglite";
 import { expect, onTestFinished } from "vitest";
@@ -134,6 +135,18 @@ export async function createTestDb(upgrade?: {
 	}
 	await shared.pg.exec(shared.wipe);
 	return drizzle(shared.pg, { schema, casing: "snake_case" });
+}
+
+// Products whose SKUs differ only in capitals, as a database could hold
+// from before one SKU named one product (sku_namespace, migration 0193),
+// which refuses new ones. Returns their ids in order.
+export async function legacySkuTwins(db: Db, skus: string[]) {
+	return db.transaction(async (tx) => {
+		await tx.execute(sql`set local session_replication_role = replica`);
+		const ids: number[] = [];
+		for (const sku of skus) ids.push(await createProduct(tx, sku, "simple"));
+		return ids;
+	});
 }
 
 export async function createProduct(

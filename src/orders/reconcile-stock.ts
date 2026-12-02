@@ -8,6 +8,7 @@ import {
 	isNotNull,
 	isNull,
 	or,
+	sql,
 } from "drizzle-orm";
 import type { StockLocations } from "#/channels/stores";
 import type { Db } from "#/db/client";
@@ -15,6 +16,7 @@ import { orderLines, orders, stores } from "#/db/schema";
 import { type Channel, errorText } from "#/diagnostics/runs";
 import { readQuantityMode } from "#/inventory/commitments";
 import { lockRecipes } from "#/inventory/ledger/post";
+import { skuKey } from "#/products/sku";
 import {
 	commitmentProductIds,
 	outstandingShipment,
@@ -143,9 +145,11 @@ async function settleLine(
 	});
 }
 
-function scopeOf(only: StockScope | undefined) {
+// Lines in scope: one channel's, or those with these SKUs in any capitals,
+// as resolving a line's SKU matches them.
+export function scopeOf(only: StockScope | undefined) {
 	if (!only) return undefined;
 	return "skus" in only
-		? inArray(orderLines.sku, only.skus)
+		? inArray(sql`lower(btrim(${orderLines.sku}))`, only.skus.map(skuKey))
 		: eq(stores.channel, only.channel);
 }

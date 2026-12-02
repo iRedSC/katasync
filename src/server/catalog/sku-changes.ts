@@ -15,12 +15,20 @@ import { renameProductSku, undoSkuRename } from "#/products/sku";
 const id = "number.integer > 0";
 const copy = "('catalog' | 'group' | 'cost' | 'suppliers' | 'size')[]";
 
+const settled = type({
+	listingId: id,
+	since: "string.date.iso",
+	from: "string | null",
+	to: "string",
+}).array();
+
 const rename = type({
 	productId: id,
 	sku: "string > 0",
 	was: "string > 0",
 	aliasAdded: "string | null",
 	aliasesDropped: "string[]",
+	settled,
 });
 
 export const renameSku = createServerFn({ method: "POST" })
@@ -75,7 +83,7 @@ export const reopenListingSkuChange = createServerFn({ method: "POST" })
 			outcome: type({ action: "'rename'", rename })
 				.or({ action: "'move'", productId: id, sku: "string" })
 				.or({ action: "'split'", productId: id, sku: "string", copied: copy })
-				.or({ action: "'keep'", alias: "string > 0" }),
+				.or({ action: "'keep'", alias: "string > 0", settled }),
 		}),
 	)
 	.handler(async ({ data }) =>

@@ -24,6 +24,7 @@ import {
 import { readQuantityMode } from "#/inventory/commitments";
 import { isOurs } from "#/inventory/locations";
 import { carried, listingEnded } from "#/products/archive";
+import { lockSku } from "#/products/sku";
 import { ReturnError, receiveReturn } from "./returns";
 
 // Refurbished one-offs, made from a returned unit at the bench: a draft in
@@ -274,7 +275,11 @@ export async function makeRefurb<T>(
 		.from(products)
 		.where(eq(products.id, product.id))
 		.for("update");
+	// Two refurbs of one product wait on its row above; anything else that
+	// takes this SKU meanwhile waits here, and sku_namespace refuses the
+	// later of the two at commit.
 	const { sku, n } = await nextRefurbSku(tx, product.sku);
+	await lockSku(tx, sku);
 	const d = input.details;
 	const draft = await createRefurbDraft(shop, {
 		handle: `${shop?.product.handle ?? slug(title)}-refurbished-${n}`,

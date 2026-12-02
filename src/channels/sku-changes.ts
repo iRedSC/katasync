@@ -12,8 +12,12 @@ import { setCost } from "#/inventory/valuation";
 import { archiveProduct, deleteProduct } from "#/products/archive";
 import {
 	heldBy,
+	lockSku,
 	renameProductSku,
+	reopenSkuWaits,
+	type SettledSkuWait,
 	type SkuRename,
+	settleSkuWaits,
 	skuHolder,
 	undoSkuRename,
 } from "#/products/sku";
@@ -22,7 +26,7 @@ import {
 	lockListings,
 	mapListings,
 } from "./listing-claims";
-import { namesProduct, settleNamedSkuChanges } from "./listing-sku";
+import { namesProduct } from "./listing-sku";
 import { cleanTitle, createProductNamed } from "./listings";
 
 // A matched listing whose channel SKU changed to one that doesn't name its
@@ -189,7 +193,9 @@ export type SkuChangeSettled = {
 		| { action: "rename"; rename: SkuRename }
 		| { action: "move"; productId: number; sku: string }
 		| { action: "split"; productId: number; sku: string; copied: SplitCopy[] }
-		| { action: "keep"; alias: string };
+		// settled: every listing the new alias settled, this one too, put
+		// back on undo.
+		| { action: "keep"; alias: string; settled: SettledSkuWait[] };
 };
 
 // The listing, locked, with its SKU change; refused when none is waiting or
@@ -289,14 +295,17 @@ async function decide(
 			return { action: "split", productId: made.id, sku: made.sku, copied };
 		}
 		case "keep": {
+			// Held until commit, so a rename or another keep of it, in any
+			// capitals, waits and then finds it taken.
+			await lockSku(tx, to);
 			const holder = await skuHolder(tx, to, productId);
 			if (holder)
 				throw new LedgerError(
 					`${heldBy(holder, to)}, so it can't also mean ${productSku}; move the listing there instead`,
 				);
 			await tx.insert(productAliases).values({ alias: to, productId });
-			await settleNamedSkuChanges(tx, [productId]);
-			return { action: "keep", alias: to };
+			const settled = await settleSkuWaits(tx, [productId]);
+			return { action: "keep", alias: to, settled };
 		}
 	}
 }
@@ -371,7 +380,8 @@ export type SkuChangeReopened = {
 };
 
 // Undoes a decision: the listing sells the product it did, and its SKU
-// change waits again, as before. A product split off for it is deleted, or
+// change waits again, as before, with any other listing's a rename or keep
+// settled. A product split off for it is deleted, or
 // archived once it has history. Refused when the listing's SKU or product
 // has changed since.
 export async function reopenSkuChange(
@@ -415,6 +425,8 @@ export async function reopenSkuChange(
 							eq(productAliases.productId, settled.productId),
 						),
 					);
+				// Its other listings the alias settled wait again too.
+				await reopenSkuWaits(tx, settled.productId, outcome.settled);
 				break;
 			case "move":
 				await mapListings(tx, [locked], settled.productId);

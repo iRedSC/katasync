@@ -254,7 +254,7 @@ export async function mapListing(
 }
 
 // Maps every unmapped listing to the product its channel SKU names: an exact
-// SKU or alias first, then the same SKU in different capitals ("tt-052576" for
+// SKU first, then an alias in any capitals, then the same SKU in different capitals ("tt-052576" for
 // "TT-052576") when exactly one product matches, archived or not. Archived
 // products are never the match. Returns the listings mapped. Anything else is
 // left for a person.
@@ -285,7 +285,9 @@ export async function autoMapListings(db: Db): Promise<number[]> {
 			.where(
 				and(
 					isNull(listings.productId),
-					eq(listings.externalSku, productAliases.alias),
+					// Aliases are one per SKU in any capitals
+					// (product_aliases_alias_key), so this names one product.
+					sql`lower(btrim(${listings.externalSku})) = lower(btrim(${productAliases.alias}))`,
 					notFbaBundle,
 				),
 			)
