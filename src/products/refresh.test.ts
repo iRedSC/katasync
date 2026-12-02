@@ -10,7 +10,9 @@ import type { Db } from "#/db/client";
 import * as schema from "#/db/schema";
 import { createProduct, createTestDb } from "#/test/db";
 import { updateProductDetails } from "./details";
+import { setVariantGroups } from "./groups";
 import { addProductPhoto } from "./image";
+import { mergeProducts } from "./merge/merge";
 import { refreshProducts } from "./refresh";
 
 let db: Db;
@@ -219,6 +221,68 @@ describe("refreshProducts", () => {
 			skipped: [{ field: "barcode", reason: "999 is already on CAN-H9100" }],
 		});
 		expect((await product(h9200)).barcode).toBeNull();
+	});
+
+	// One product's label clashing with its group must not cost the others
+	// their answers, which carry their undo.
+	test("skips a variant name its group already has, and answers for all", async () => {
+		const small = await createProduct(db, "CAN-SMALL", "simple");
+		const first = await createProduct(db, "FIRST", "simple");
+		const last = await createProduct(db, "LAST", "simple");
+		await setVariantGroups(db, [
+			{ productId: small, group: "Adapters", variantName: "Small" },
+			{ productId: h9200, group: "Adapters", variantName: "H9200" },
+		]);
+		const shown = { imageUrl: null, barcode: null };
+		await sells(shopify, first, listing("FIRST", { title: "New First" }));
+		await sells(
+			shopify,
+			h9200,
+			listing("CAN-H9200", {
+				title: "New H9200",
+				details: { ...shown, variantTitle: "small" },
+			}),
+		);
+		await sells(shopify, last, listing("LAST", { title: "New Last" }));
+
+		const results = await refreshProducts(db, ["FIRST", "CAN-H9200", "LAST"]);
+		expect(results.map((r) => [r.sku, r.outcome])).toEqual([
+			["FIRST", "changed"],
+			["CAN-H9200", "changed"],
+			["LAST", "changed"],
+		]);
+		expect(results[1]).toMatchObject({
+			changes: [{ field: "name", after: "New H9200" }],
+			skipped: [
+				{
+					field: "variantName",
+					reason: "Adapters already has a variant called small (CAN-SMALL)",
+				},
+			],
+			undo: { name: "CAN-H9200" },
+		});
+		expect(await product(h9200)).toMatchObject({
+			name: "New H9200",
+			variantName: "H9200",
+		});
+	});
+
+	test("refuses a merged product, naming the one it became", async () => {
+		await createProduct(db, "CAN-H9100", "simple");
+		const merged = await mergeProducts(db, {
+			source: "CAN-H9200",
+			target: "CAN-H9100",
+			dryRun: false,
+		});
+		const sku = `CAN-H9200 (merged #${merged.mergeId})`;
+		expect(await refreshProducts(db, [sku])).toEqual([
+			{
+				sku,
+				outcome: "refused",
+				reason:
+					"CAN-H9200 was merged into CAN-H9100; refresh CAN-H9100 instead",
+			},
+		]);
 	});
 
 	test("refuses to pick between listings that differ", async () => {

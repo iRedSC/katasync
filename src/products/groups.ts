@@ -2,13 +2,19 @@ import { and, eq, inArray, notInArray, or, sql } from "drizzle-orm";
 import type { Db } from "#/db/client";
 import { productGroups, products } from "#/db/schema";
 import { ProductError } from "./errors";
+import { mergedAway } from "./merged";
 
 // Variant groups: products shown together as one family, each told apart by
 // its label. Membership goes by the group's name, so one call makes a group,
 // joins one, moves between two, or leaves, and calling again with what it
 // returned as `before` undoes it. A group lives while it has a product: the
 // last one leaving deletes it, and undo makes it again by name. Names match
-// in any capitals, so a group can't be split by a typo.
+// in any capitals, so a group can't be split by a typo, and the database
+// holds one group per name that way (product_groups_name_idx).
+//
+// An archived product can leave a group but not join one, except by undo
+// putting it back where it was. A merged product can do neither: it's only
+// a record now, and unmerging puts its group back itself.
 //
 // No two variants of a group share a label (products_group_variant_idx);
 // it's checked first here for the message, and the index holds it against
@@ -38,6 +44,8 @@ const lower = (s: string) => s.toLowerCase();
 export async function setVariantGroups(
 	db: Db,
 	changes: GroupChange[],
+	// Putting back each product's `before`, as an earlier call returned it.
+	{ undoing = false }: { undoing?: boolean } = {},
 ): Promise<GroupResult[]> {
 	if (changes.length === 0) throw new ProductError("No products to group");
 	const ids = changes.map((c) => c.productId);
@@ -65,6 +73,7 @@ export async function setVariantGroups(
 				groupId: products.groupId,
 				variantName: products.variantName,
 				archivedAt: products.archivedAt,
+				mergedIntoId: products.mergedIntoId,
 			})
 			.from(products)
 			.where(inArray(products.id, ids))
@@ -72,10 +81,18 @@ export async function setVariantGroups(
 			.for("update");
 		const byId = new Map(locked.map((p) => [p.id, p]));
 		if (locked.length !== ids.length) throw new ProductError("No such product");
+		for (const p of locked) {
+			const merged = await mergedAway(tx, p);
+			if (merged)
+				throw new ProductError(`${merged.said}; group ${merged.into} instead`);
+		}
 
-		const names = [
-			...new Set(wanted.flatMap((c) => (c.group === null ? [] : [c.group]))),
-		];
+		// One per name in any capitals, as first written in the call.
+		const firstWritten = new Map<string, string>();
+		for (const c of wanted)
+			if (c.group !== null && !firstWritten.has(lower(c.group)))
+				firstWritten.set(lower(c.group), c.group);
+		const names = [...firstWritten.values()];
 		const oldIds = [
 			...new Set(
 				locked.flatMap((p) => (p.groupId === null ? [] : [p.groupId])),
@@ -103,32 +120,32 @@ export async function setVariantGroups(
 						.for("update");
 		const nameOf = new Map(groups.map((g) => [g.id, g.name]));
 
-		// The group each name means: that name exactly, else in other capitals,
-		// else a new one.
+		// The group each name means, in any capitals, else a new one. Keyed in
+		// lower case, so two capitals in one call mean the same group.
 		const target = new Map<string, { id: number; name: string }>();
 		for (const name of names) {
-			let found =
-				groups.find((g) => g.name === name) ??
-				groups.find((g) => lower(g.name) === lower(name));
+			let found = groups.find((g) => lower(g.name) === lower(name));
 			if (!found) {
-				// Made at the same moment by another call, it's that one.
-				[found] = await tx
-					.insert(productGroups)
-					.values({ name })
-					.onConflictDoUpdate({
-						target: productGroups.name,
-						set: { name },
-					})
-					.returning({ id: productGroups.id, name: productGroups.name });
+				// Made at the same moment by another call, in any capitals, it's
+				// that one.
+				const { rows } = (await tx.execute(sql`
+					insert into ${productGroups} (name) values (${name})
+					on conflict ((lower(btrim(name))))
+					do update set name = ${productGroups}.name
+					returning id, name`)) as unknown as {
+					rows: { id: number; name: string }[];
+				};
+				found = rows[0];
 				nameOf.set(found.id, found.name);
 			}
-			target.set(name, found);
+			target.set(lower(name), found);
 		}
 
 		const plan = wanted.map((c) => {
 			const product = byId.get(c.productId);
 			if (!product) throw new ProductError("No such product");
-			const group = c.group === null ? null : (target.get(c.group) ?? null);
+			const group =
+				c.group === null ? null : (target.get(lower(c.group)) ?? null);
 			const variantName =
 				group === null
 					? null
@@ -138,8 +155,15 @@ export async function setVariantGroups(
 			return { product, group, variantName };
 		});
 
+		// Undo puts an archived product back only once it's out of any group,
+		// as leaving left it.
 		for (const { product, group } of plan)
-			if (group && group.id !== product.groupId && product.archivedAt)
+			if (
+				group &&
+				group.id !== product.groupId &&
+				product.archivedAt &&
+				!(undoing && product.groupId === null)
+			)
 				throw new ProductError(
 					`${product.sku} is archived; restore it before grouping it`,
 				);
@@ -275,6 +299,17 @@ export async function assertLabelFree(
 	productId: number,
 	variantName: string,
 ) {
+	const taken = await labelTaken(db, groupId, productId, variantName);
+	if (taken) throw new ProductError(taken);
+}
+
+// Why another product of the group holds the label, or null when none does.
+export async function labelTaken(
+	db: Db,
+	groupId: number,
+	productId: number,
+	variantName: string,
+): Promise<string | null> {
 	const [taken] = await db
 		.select({ sku: products.sku, group: productGroups.name })
 		.from(products)
@@ -286,8 +321,7 @@ export async function assertLabelFree(
 				sql`lower(${products.variantName}) = ${lower(variantName)}`,
 			),
 		);
-	if (taken)
-		throw new ProductError(
-			`${taken.group} already has a variant called ${variantName} (${taken.sku})`,
-		);
+	return taken
+		? `${taken.group} already has a variant called ${variantName} (${taken.sku})`
+		: null;
 }

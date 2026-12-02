@@ -2,6 +2,7 @@ import { and, eq } from "drizzle-orm";
 import { beforeEach, describe, expect, test } from "vitest";
 import type { Db } from "#/db/client";
 import * as schema from "#/db/schema";
+import { mergeProducts } from "#/products/merge/merge";
 import { createProduct, createTestDb } from "#/test/db";
 import { undoUnownedBatch } from "./batch-owner";
 import { activate, channelOrder, quantityWorld } from "./commitments.fixtures";
@@ -148,6 +149,30 @@ describe("moving stock between products", () => {
 		await expect(move()).rejects.toThrow("CAN-H9200 is archived");
 		await move({ fromProductId: h9200, toProductId: h9100, quantity: 1 });
 		expect(await shelf(h9200)).toBe(0);
+	});
+
+	// Stock posted to a merged product lands on the one it was merged into,
+	// so a move from it would take the survivor's units past every check.
+	test("refuses a merged product either way, naming where it went", async () => {
+		const third = await createProduct(db, "CAN-H9300", "simple");
+		await mergeProducts(db, {
+			source: "CAN-H9200",
+			target: "CAN-H9100",
+			dryRun: false,
+		});
+		expect(await shelf(h9100)).toBe(11);
+		await expect(
+			move({ fromProductId: h9200, toProductId: third, quantity: 20 }),
+		).rejects.toThrow(
+			"CAN-H9200 was merged into CAN-H9100; move them from CAN-H9100",
+		);
+		await expect(
+			move({ fromProductId: third, toProductId: h9200, quantity: 1 }),
+		).rejects.toThrow(
+			"CAN-H9200 was merged into CAN-H9100; move them to CAN-H9100",
+		);
+		expect(await shelf(h9100)).toBe(11);
+		expect(await shelf(third)).toBe(0);
 	});
 
 	test("only on our own shelves", async () => {

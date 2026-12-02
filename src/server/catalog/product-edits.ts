@@ -9,24 +9,17 @@ import { moveToProduct } from "#/inventory/product-moves";
 import { setRecipe } from "#/inventory/recipes";
 import { createWholeSet } from "#/inventory/whole-sets";
 import { deleteProduct } from "#/products/archive";
-import { ProductError, updateProductDetails } from "#/products/details";
+import {
+	imageChange,
+	ProductError,
+	updateProductDetails,
+} from "#/products/details";
 import { renameVariantGroup, setVariantGroups } from "#/products/groups";
 import { refreshProducts } from "#/products/refresh";
 import { pushProductsNow } from "#/stock-push/on-change";
 
 // What staff change about a product on its page. Each calls the same core
 // function as Claude's tool for it, so the checks and refusals are the same.
-
-// A photo given, as updateProductDetails takes it: whose choice it is only
-// with the photo.
-function imageEdit(imageUrl?: string | null, imageByHand?: boolean) {
-	if (imageUrl === undefined) {
-		if (imageByHand !== undefined)
-			throw new ProductError("Whose photo it is needs the photo with it");
-		return {};
-	}
-	return imageByHand === undefined ? { imageUrl } : { imageUrl, imageByHand };
-}
 
 // Only the given fields change; null clears one (src/products/details.ts).
 export const updateProduct = createServerFn({ method: "POST" })
@@ -53,7 +46,7 @@ export const updateProduct = createServerFn({ method: "POST" })
 		async ({
 			data: { productId, unitCostSetAt, imageUrl, imageByHand, ...rest },
 		}) => {
-			const details = { ...rest, ...imageEdit(imageUrl, imageByHand) };
+			const details = { ...rest, ...imageChange(imageUrl, imageByHand) };
 			const { unitCost } = details;
 			if (unitCostSetAt === undefined)
 				await updateProductDetails(getDb(), productId, details);
@@ -99,7 +92,7 @@ export const undoRefreshes = createServerFn({ method: "POST" })
 			const { imageUrl, imageByHand, ...rest } = edit;
 			await updateProductDetails(db, productId, {
 				...rest,
-				...imageEdit(imageUrl, imageByHand),
+				...imageChange(imageUrl, imageByHand),
 			});
 		}
 	});
@@ -170,7 +163,8 @@ export const deleteProductNow = createServerFn({ method: "POST" })
 	.handler(async ({ data }) => deleteProduct(getDb(), data.sku));
 
 // Puts products in a variant group by name, or out of theirs with null
-// (src/products/groups.ts). Returns each one's before, for undo.
+// (src/products/groups.ts). Returns each one's before, for undo, which
+// sends them back with undoing.
 export const setVariantGroupsNow = createServerFn({ method: "POST" })
 	.validator(
 		type({
@@ -181,9 +175,12 @@ export const setVariantGroupsNow = createServerFn({ method: "POST" })
 			})
 				.array()
 				.atLeastLength(1),
+			"undoing?": "boolean",
 		}),
 	)
-	.handler(async ({ data }) => setVariantGroups(getDb(), data.changes));
+	.handler(async ({ data }) =>
+		setVariantGroups(getDb(), data.changes, { undoing: data.undoing }),
+	);
 
 export const renameVariantGroupNow = createServerFn({ method: "POST" })
 	.validator(type({ groupId: "number.integer > 0", name: "string > 0" }))

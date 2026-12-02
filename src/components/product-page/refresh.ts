@@ -3,22 +3,16 @@ import { toast } from "sonner";
 import { formatCount } from "#/lib/format";
 import { optimism } from "#/lib/optimism";
 import { offerUndo } from "#/lib/undo";
-import type { Refresh, RefreshField } from "#/products/refresh";
+import type { Refresh } from "#/products/refresh";
 import {
 	refreshFromListings,
 	undoRefreshes,
 } from "#/server/catalog/product-edits";
+import { describeRefresh, FIELD_LABEL, refreshLook } from "./refresh-look";
 
 // Refreshing products from their primary-store listing, from the product
 // page or the products list. Each product's answer is kept here, so its
 // row can show what happened to it, until undone or the page is left.
-
-export const FIELD_LABEL: Record<RefreshField, string> = {
-	name: "Name",
-	imageUrl: "Photo",
-	barcode: "Barcode",
-	variantName: "Variant name",
-};
 
 const results = new Map<number, Refresh>();
 const listeners = new Set<() => void>();
@@ -45,16 +39,6 @@ export function useRefreshResult(productId: number) {
 const products = (n: number) =>
 	`${formatCount(n)} ${n === 1 ? "product" : "products"}`;
 
-// One line per field changed, as "Name: was → now".
-export function describeChanges(r: Refresh & { outcome: "changed" }) {
-	return r.changes
-		.map(
-			(c) =>
-				`${FIELD_LABEL[c.field]}: ${c.field === "imageUrl" ? "new photo" : `${c.before ?? "none"} → ${c.after}`}`,
-		)
-		.join("\n");
-}
-
 // Refreshes them and offers to undo whatever changed. Returns each
 // product's answer, or null when the request failed (already said).
 export async function refreshFromListing(
@@ -76,27 +60,38 @@ export async function refreshFromListing(
 		(x): x is Refresh & { outcome: "changed" } => x.outcome === "changed",
 	);
 	const refused = r.value.filter((x) => x.outcome === "refused");
+	const partial = r.value.filter((x) => refreshLook(x) === "partial");
+	// What else to say after the count: those that couldn't be refreshed,
+	// and those that left something out.
+	const short = [
+		refused.length ? `${formatCount(refused.length)} couldn't be` : "",
+		partial.length ? `${formatCount(partial.length)} not fully` : "",
+	]
+		.filter(Boolean)
+		.join("; ");
 	if (changed.length === 0) {
 		if (picked.length === 1) {
 			const [only] = r.value;
 			if (only.outcome === "refused") toast.error(only.reason);
+			else if (partial.length > 0)
+				toast.warning(`Not all taken from ${only.store}`, {
+					description: describeRefresh(only),
+				});
 			else toast(`Already matches ${only.store}`);
-		} else
-			toast(
-				refused.length === r.value.length
-					? `None could be refreshed`
-					: `Nothing to change${refused.length ? `; ${products(refused.length)} couldn't be refreshed` : ""}`,
-			);
+		} else if (refused.length === r.value.length)
+			toast.error("None could be refreshed");
+		else if (short) toast.warning(`Nothing to change; ${short}`);
+		else toast("Nothing to change");
 		return r.value;
 	}
 
 	const message =
 		picked.length === 1
 			? `${changed[0].changes.map((c) => FIELD_LABEL[c.field]).join(", ")} from ${changed[0].store}`
-			: `Refreshed ${products(changed.length)}${refused.length ? `; ${formatCount(refused.length)} couldn't be` : ""}`;
+			: `Refreshed ${products(changed.length)}${short ? `; ${short}` : ""}`;
 	offerUndo(message, {
-		tone: "success",
-		description: picked.length === 1 ? describeChanges(changed[0]) : undefined,
+		tone: short ? "warning" : "success",
+		description: picked.length === 1 ? describeRefresh(changed[0]) : undefined,
 		undo: async () => {
 			const back = await optimism.change({
 				send: () =>
