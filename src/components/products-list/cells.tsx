@@ -17,6 +17,7 @@ import { AbcBadge, Badge, type Tone } from "#/components/page";
 import { ProductImage, ProductName, SetsChip } from "#/components/product";
 import { AddToCatalog } from "#/components/products-list/add-to-catalog";
 import { setCatalogOnAll } from "#/components/products-list/bulk-actions";
+import { RefreshMark } from "#/components/products-list/refresh-mark";
 import { fillColor, rangeFill } from "#/components/stock-ring";
 import { Button } from "#/components/ui/button";
 import { Tip } from "#/components/ui/tooltip";
@@ -46,6 +47,7 @@ export function ProductCell({ product: p }: { product: ProductRow }) {
 					<SetsChip sets={p.why?.sets ?? null} />
 					{p.kind === "bundle" && <span>Tool set</span>}
 					{p.kind === "kit" && <span>Kit</span>}
+					<RefreshMark productId={p.id} />
 				</div>
 			</div>
 		</div>

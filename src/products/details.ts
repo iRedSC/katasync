@@ -3,14 +3,14 @@ import type { Db } from "#/db/client";
 import { products } from "#/db/schema";
 import { setCost } from "#/inventory/valuation";
 import { assertLabelFree } from "./groups";
+import { ProductError } from "./errors";
+import { imageAddress } from "./image";
+
+export { ProductError };
 
 // A product's own details: what it's called, how it scans, what one costs,
 // and how it ships. Sizes come in inches and ounces, like the box tools, and
 // are stored in millimeters and grams.
-
-export class ProductError extends Error {
-	name = "ProductError";
-}
 
 const MM_PER_INCH = 25.4;
 const GRAMS_PER_OUNCE = 28.349523125;
@@ -20,6 +20,8 @@ export type ProductDetails = {
 	variantName: string | null;
 	category: string | null;
 	barcode: string | null;
+	// An http(s) address or an uploaded photo's (src/products/image.ts).
+	imageUrl: string | null;
 	// USD per one of the product: the average cost of its stock, which
 	// receiving POs keeps up to date (src/inventory/valuation.ts). Setting it
 	// by hand revalues what's on the shelf; sales already made keep theirs.
@@ -36,11 +38,19 @@ type CostChange =
 	| { unitCost?: number | null; unitCostSetAt?: never }
 	| { unitCost: number; unitCostSetAt: Date };
 
+// Whether a photo given is someone's choice, which syncs then leave alone.
+// Only undo says false, putting back a photo that came from a listing.
+type ImageChange =
+	| { imageUrl?: string | null; imageByHand?: never }
+	| { imageUrl: string | null; imageByHand: boolean };
+
 // Changes only the given details. null clears one.
 export async function updateProductDetails(
 	db: Db,
 	productId: number,
-	details: Partial<Omit<ProductDetails, "unitCost">> & CostChange,
+	details: Partial<Omit<ProductDetails, "unitCost" | "imageUrl">> &
+		CostChange &
+		ImageChange,
 ) {
 	const text = (v: string | null | undefined) =>
 		v === undefined ? undefined : v?.trim() || null;
@@ -80,12 +90,22 @@ export async function updateProductDetails(
 			throw new ProductError(`Barcode ${barcode} is already on ${taken.sku}`);
 	}
 
+	const imageUrl =
+		details.imageUrl == null
+			? details.imageUrl
+			: await imageAddress(db, details.imageUrl);
+
 	const set = Object.fromEntries(
 		Object.entries({
 			name: details.name?.trim(),
 			variantName,
 			category: text(details.category),
 			barcode,
+			imageUrl,
+			imageByHand:
+				details.imageUrl === undefined
+					? undefined
+					: (details.imageByHand ?? true),
 			weightGrams: measure(details.weightOz, "weight", GRAMS_PER_OUNCE),
 			lengthMm: measure(details.lengthIn, "length", MM_PER_INCH),
 			widthMm: measure(details.widthIn, "width", MM_PER_INCH),

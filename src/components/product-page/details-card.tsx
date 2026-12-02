@@ -34,6 +34,10 @@ function applied(p: Product, e: Edit): Product {
 	if (e.variantName !== undefined) next.variantName = text(e.variantName);
 	if (e.category !== undefined) next.category = text(e.category);
 	if (e.barcode !== undefined) next.barcode = text(e.barcode);
+	if (e.imageUrl !== undefined) {
+		next.imageUrl = e.imageUrl?.trim() || null;
+		next.imageByHand = e.imageByHand ?? true;
+	}
 	if (e.unitCost !== undefined) {
 		next.unitCost = e.unitCost;
 		next.unitCostUpdatedAt =
@@ -60,6 +64,8 @@ function reverse(p: Product, e: Edit): Edit {
 		variantName: p.variantName,
 		category: p.category,
 		barcode: p.barcode,
+		imageUrl: p.imageUrl,
+		imageByHand: p.imageByHand,
 		unitCost: p.unitCost,
 		weightOz: p.weightGrams === null ? null : p.weightGrams / GRAMS_PER_OUNCE,
 		lengthIn: inch(p.lengthMm),
@@ -71,6 +77,8 @@ function reverse(p: Product, e: Edit): Edit {
 			.filter((k) => k !== "unitCostSetAt")
 			.map((k) => [k, was[k as keyof typeof was]]),
 	) as Edit;
+	// A photo goes back as chosen by hand or not, as it was.
+	if (e.imageUrl !== undefined) back.imageByHand = p.imageByHand;
 	// A cost put back keeps the day it was set.
 	if (back.unitCost != null && p.unitCostUpdatedAt)
 		back.unitCostSetAt = new Date(p.unitCostUpdatedAt).toISOString();

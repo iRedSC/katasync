@@ -1,7 +1,7 @@
 import { and, eq, inArray, notInArray, or, sql } from "drizzle-orm";
 import type { Db } from "#/db/client";
 import { productGroups, products } from "#/db/schema";
-import { ProductError } from "./details";
+import { ProductError } from "./errors";
 
 // Variant groups: products shown together as one family, each told apart by
 // its label. Membership goes by the group's name, so one call makes a group,

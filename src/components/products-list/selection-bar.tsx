@@ -5,9 +5,11 @@ import {
 	Library,
 	Loader2,
 	PackagePlus,
+	RefreshCw,
 	X,
 } from "lucide-react";
 import { type ReactNode, useState } from "react";
+import { refreshFromListing } from "#/components/product-page/refresh";
 import { AddToCatalog } from "#/components/products-list/add-to-catalog";
 import {
 	addAllToPos,
@@ -22,7 +24,7 @@ import { offerUndo } from "#/lib/undo";
 import { cn } from "#/lib/utils";
 import type { ProductRow } from "#/server/catalog";
 
-type Running = "po" | "count" | "catalog" | null;
+type Running = "po" | "count" | "catalog" | "refresh" | null;
 
 // Floats at the foot of the page while anything is ticked, with what can be
 // done to all of it at once.
@@ -106,6 +108,20 @@ export function SelectionBar({
 				>
 					Count
 				</BarButton>
+				<Tip content="Name, photo, barcode, and variant from each one's primary-store listing; each row shows what changed">
+					<BarButton
+						disabled={running !== null}
+						busy={running === "refresh"}
+						onClick={() =>
+							run("refresh", async () => {
+								await refreshFromListing(picked);
+							})
+						}
+						icon={<RefreshCw />}
+					>
+						Refresh
+					</BarButton>
+				</Tip>
 				<BarButton
 					onClick={() =>
 						copyText(

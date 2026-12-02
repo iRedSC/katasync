@@ -16,6 +16,18 @@ export type ChannelListing = {
 	productType?: string | null;
 	vendor?: string | null;
 	status?: string | null;
+	// What the channel shows for it, for refreshing its product. Left out by
+	// channels that don't report them, which keeps whatever was kept; given,
+	// a null is the channel showing none.
+	details?: ListingDetails;
+};
+
+export type ListingDetails = {
+	imageUrl: string | null;
+	barcode: string | null;
+	// The variant's own name, e.g. "12 x 9 x 2"; null when the product has
+	// only one.
+	variantTitle: string | null;
 };
 
 // Records what a channel currently lists. Updates listing details but never
@@ -127,7 +139,18 @@ async function upsertListings(
 ) {
 	await tx
 		.insert(listings)
-		.values(batch.map((l) => ({ ...l, storeId })))
+		.values(
+			batch.map(({ details, ...l }) => ({
+				...l,
+				storeId,
+				...(details && {
+					imageUrl: details.imageUrl?.trim() || null,
+					barcode: details.barcode?.trim() || null,
+					variantTitle: details.variantTitle?.trim() || null,
+					detailsReported: true,
+				}),
+			})),
+		)
 		.onConflictDoUpdate({
 			target: [listings.storeId, listings.externalId],
 			set: {
@@ -141,6 +164,11 @@ async function upsertListings(
 				productType: sql`excluded.product_type`,
 				vendor: sql`excluded.vendor`,
 				status: sql`excluded.status`,
+				// Details are only replaced when the channel reported them.
+				imageUrl: sql`case when excluded.details_reported then excluded.image_url else ${listings.imageUrl} end`,
+				barcode: sql`case when excluded.details_reported then excluded.barcode else ${listings.barcode} end`,
+				variantTitle: sql`case when excluded.details_reported then excluded.variant_title else ${listings.variantTitle} end`,
+				detailsReported: sql`${listings.detailsReported} or excluded.details_reported`,
 				// Reported again, so it's back on the channel.
 				goneAt: null,
 				updatedAt: sql`now()`,
@@ -149,13 +177,17 @@ async function upsertListings(
 			// rewriting them all anyway was most of the database's writes.
 			setWhere: sql`(${listings.externalSku}, ${listings.title}, ${listings.fulfillment}, ${listings.tags}, ${listings.productType}, ${listings.vendor}, ${listings.status})
 				is distinct from (excluded.external_sku, excluded.title, excluded.fulfillment, excluded.tags, excluded.product_type, excluded.vendor, excluded.status)
-				or ${listings.goneAt} is not null`,
+				or ${listings.goneAt} is not null
+				or (excluded.details_reported and (${listings.imageUrl}, ${listings.barcode}, ${listings.variantTitle}, ${listings.detailsReported})
+					is distinct from (excluded.image_url, excluded.barcode, excluded.variant_title, true))`,
 		});
 }
 
 // Gives products without a photo the one their listing shows on the
-// channel. A photo already set is never replaced, so one chosen by hand (or
-// kept from Sumtracker) stays. Run after matching, since it goes through
+// channel. A photo already set is never replaced, so one kept from Sumtracker
+// stays, and neither is one chosen by hand, even none (imageByHand). Only
+// refreshing the product, asked for, takes the listing's over those
+// (src/products/refresh.ts). Run after matching, since it goes through
 // each listing's product. Returns how many products got a photo.
 export async function fillProductImages(
 	db: Db,
@@ -176,6 +208,7 @@ export async function fillProductImages(
 			where ${listings.storeId} = ${storeId}
 				and ${listings.productId} = ${products.id}
 				and ${products.imageUrl} is null
+				and not ${products.imageByHand}
 			returning ${products.id}`)) as unknown as { rows: unknown[] };
 		filled += rows.length;
 	}

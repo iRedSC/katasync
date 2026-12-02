@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { capabilityUrl } from "#/auth/capability-urls";
 import type { Db } from "#/db/client";
 import { assembleKits, disassembleKits } from "#/inventory/ledger";
 import { setRecipe } from "#/inventory/recipes";
@@ -15,7 +16,11 @@ import {
 	renameVariantGroup,
 	setVariantGroups,
 } from "#/products/groups";
+	createProductPhotoLink,
+	MAX_PRODUCT_PHOTO_BYTES,
+} from "#/products/image";
 import { setProductKind } from "#/products/kind";
+import { refreshProducts } from "#/products/refresh";
 import { pushProductsNow } from "#/stock-push/on-change";
 import type { StorePush } from "#/stock-push/push";
 import { ourLocation, productBySku } from "./lookups";
@@ -32,7 +37,7 @@ export function registerProductTools(server: McpServer, db: Db) {
 		"update_product",
 		{
 			description:
-				"Changes a product's details. Only given fields change; null clears one. unit_cost is the average cost of one item of its stock, USD; receiving POs keeps it up to date. Setting it revalues what's on the shelf, and sales already made keep their cost. Weight in ounces and size in inches are what labels are bought with.",
+				"Changes a product's details. Only given fields change; null clears one. image_url set or cleared here is kept from syncs, which only fill in a product with no photo. unit_cost is the average cost of one item of its stock, USD; receiving POs keeps it up to date. Setting it revalues what's on the shelf, and sales already made keep their cost. Weight in ounces and size in inches are what labels are bought with.",
 			inputSchema: {
 				sku: z.string(),
 				name: z.string().optional(),
@@ -45,6 +50,13 @@ export function registerProductTools(server: McpServer, db: Db) {
 					),
 				category: z.string().nullable().optional(),
 				barcode: z.string().nullable().optional(),
+				image_url: z
+					.string()
+					.nullable()
+					.optional()
+					.describe(
+						"An http(s) address, or a /products/photo/<id> one uploaded here",
+					),
 				unit_cost: z.number().min(0).nullable().optional(),
 				weight_oz: z.number().positive().nullable().optional(),
 				length_in: z.number().positive().nullable().optional(),
@@ -61,6 +73,7 @@ export function registerProductTools(server: McpServer, db: Db) {
 					variantName: input.variant_name,
 					category: input.category,
 					barcode: input.barcode,
+					imageUrl: input.image_url,
 					unitCost: input.unit_cost,
 					weightOz: input.weight_oz,
 					lengthIn: input.length_in,
@@ -115,6 +128,26 @@ export function registerProductTools(server: McpServer, db: Db) {
 	);
 
 	server.registerTool(
+		"product_image_upload_link",
+		{
+			description: `A link to set a product's photo with curl from a shell, for 30 minutes. Each upload replaces the photo, as one chosen by hand, and answers with the one before (update_product image_url puts it back). For a photo already online, update_product image_url is enough.`,
+			inputSchema: { sku: z.string() },
+			annotations: WRITE,
+		},
+		async ({ sku }) => {
+			const product = await productBySku(db, sku);
+			const { token, expiresAt } = await createProductPhotoLink(db, product.id);
+			const url = capabilityUrl("/api/uploads/product-photo/", token);
+			return json({
+				sku: product.sku,
+				url,
+				expiresAt,
+				how: `curl -F photo=@photo.jpg ${url}  (one photo per request, JPEG, PNG, or WebP, up to ${MAX_PRODUCT_PHOTO_BYTES / 1_000_000} MB)`,
+			});
+		},
+	);
+
+	server.registerTool(
 		"rename_variant_group",
 		{
 			description:
@@ -125,6 +158,26 @@ export function registerProductTools(server: McpServer, db: Db) {
 		async ({ group, name }) =>
 			json(
 				await renameVariantGroup(db, (await groupNamed(db, group)).id, name),
+			),
+	);
+
+	server.registerTool(
+		"refresh_products",
+		{
+			description:
+				"Takes each product's name, photo, barcode, and variant name (products in a group only) from its listing on the primary store, over any set by hand, e.g. a product made from a listing that was wrong then. Fields the listing shows none of stay. Never done by syncs. Per SKU: changed with each field's before and after, unchanged, or refused with why (e.g. no listing there); skipped says what the listing has that couldn't be taken. update_product with the befores undoes it.",
+			inputSchema: { skus: z.array(z.string()).min(1).max(200) },
+			annotations: { ...WRITE, idempotentHint: true },
+		},
+		async ({ skus }) =>
+			json(
+				(await refreshProducts(db, skus)).map((r) => {
+					if (r.outcome === "refused") return r;
+					const { productId: _id, ...shown } = r;
+					if (shown.outcome === "unchanged") return shown;
+					const { undo: _undo, ...changed } = shown;
+					return changed;
+				}),
 			),
 	);
 

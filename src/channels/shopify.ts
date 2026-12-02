@@ -44,6 +44,8 @@ const variantsPage = type({
 			id: "string",
 			sku: "string | null",
 			displayName: "string",
+			title: "string",
+			barcode: "string | null",
 			image: type({ url: "string" }).or("null"),
 			product: {
 				tags: "string[]",
@@ -63,7 +65,7 @@ query Variants($cursor: String) {
 	productVariants(first: 250, after: $cursor) {
 		pageInfo { hasNextPage endCursor }
 		nodes {
-			id sku displayName image { url }
+			id sku displayName title barcode image { url }
 			product { tags productType vendor status featuredMedia { preview { image { url } } } }
 		}
 	}
@@ -96,9 +98,11 @@ export async function syncShopify(
 			);
 			const nodes = page.productVariants.nodes;
 			variants += nodes.length;
+			const imageOf = (v: (typeof nodes)[number]) =>
+				v.image?.url ?? v.product.featuredMedia?.preview.image?.url ?? null;
 			for (const v of nodes) {
 				reported.push(v.id);
-				const url = v.image?.url ?? v.product.featuredMedia?.preview.image?.url;
+				const url = imageOf(v);
 				if (url) images.push({ externalId: v.id, imageUrl: url });
 			}
 			await syncListings(
@@ -113,6 +117,12 @@ export async function syncShopify(
 					productType: v.product.productType || null,
 					vendor: v.product.vendor || null,
 					status: v.product.status,
+					details: {
+						imageUrl: imageOf(v),
+						barcode: v.barcode,
+						// A product without variants has one called "Default Title".
+						variantTitle: v.title === "Default Title" ? null : v.title,
+					},
 				})),
 			);
 			cursor = page.productVariants.pageInfo.hasNextPage
