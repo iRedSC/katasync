@@ -1,0 +1,186 @@
+import { eq, sql } from "drizzle-orm";
+import type { Db } from "#/db/client";
+import { listings, products, stores } from "#/db/schema";
+import { LedgerError } from "#/inventory/ledger";
+import { applyListingsToOrders } from "#/orders/remap";
+import { type ListingRemotes, listingRemotes } from "./listing-remote";
+import {
+	type ChannelHold,
+	holdSync,
+	settleSentSkuChanges,
+} from "./listing-sku";
+import { fillProductImages, matchListings, syncListings } from "./listings";
+import { stockLocations } from "./stores";
+
+// Reads one listing from its channel now, instead of waiting for the next
+// listings pass, and records it through the same path a pass does
+// (syncListings, then matching), so the same rules apply: a new SKU loses
+// its product and is matched again, a photo fills a product without one.
+// Replace deletes the listing here first and imports it fresh, keeping its
+// product unless its SKU changed. Past orders name listings by store and
+// external ID, not by row, so they stay linked either way.
+
+export type ListingField =
+	| "title"
+	| "sku"
+	| "status"
+	| "fulfillment"
+	| "productType"
+	| "vendor"
+	| "tags"
+	| "product"
+	| "gone"
+	| "photo";
+
+export type FieldChange = {
+	field: ListingField;
+	was: string | null;
+	now: string | null;
+};
+
+export type Resynced = {
+	// The listing now: a new ID after a replace.
+	listingId: number;
+	outcome: "current" | "updated" | "gone" | "replaced";
+	changes: FieldChange[];
+	// Past orders whose stock couldn't be taken after a new match.
+	problems: string[];
+};
+
+async function snapshot(db: Db, listingId: number) {
+	const [row] = await db
+		.select({
+			title: listings.title,
+			sku: listings.externalSku,
+			status: listings.status,
+			fulfillment: listings.fulfillment,
+			productType: listings.productType,
+			vendor: listings.vendor,
+			tags: sql<string>`array_to_string(${listings.tags}, ', ')`,
+			product: products.sku,
+			gone: sql<
+				string | null
+			>`case when ${listings.goneAt} is null then null else 'gone' end`,
+			photo: products.imageUrl,
+		})
+		.from(listings)
+		.leftJoin(products, eq(products.id, listings.productId))
+		.where(eq(listings.id, listingId));
+	return row;
+}
+
+type Snapshot = NonNullable<Awaited<ReturnType<typeof snapshot>>>;
+
+export function changedFields(was: Snapshot, now: Snapshot): FieldChange[] {
+	return (Object.keys(now) as ListingField[]).flatMap((field) => {
+		const a = was[field] || null;
+		const b = now[field] || null;
+		return a === b ? [] : [{ field, was: a, now: b }];
+	});
+}
+
+export async function resyncListing(
+	db: Db,
+	listingId: number,
+	{
+		replace = false,
+		remotes = listingRemotes,
+		hold = holdSync,
+	}: { replace?: boolean; remotes?: ListingRemotes; hold?: ChannelHold } = {},
+): Promise<Resynced> {
+	const [l] = await db
+		.select({
+			id: listings.id,
+			storeId: listings.storeId,
+			store: stores.name,
+			channel: stores.channel,
+			externalId: listings.externalId,
+			externalSku: listings.externalSku,
+			title: listings.title,
+			productId: listings.productId,
+		})
+		.from(listings)
+		.innerJoin(stores, eq(stores.id, listings.storeId))
+		.where(eq(listings.id, listingId));
+	if (!l) throw new LedgerError(`No listing ${listingId}`);
+
+	const done = await hold(l.channel, async () => {
+		const fresh = await remotes[l.channel].fetch(l);
+		const before = await snapshot(db, l.id);
+		if (!fresh) {
+			if (replace)
+				throw new LedgerError(
+					`${l.title} isn't on ${l.store} any more, so there's nothing to import; delete it instead`,
+				);
+			await db
+				.update(listings)
+				.set({ goneAt: sql`coalesce(${listings.goneAt}, now())` })
+				.where(eq(listings.id, l.id));
+			return {
+				listingId: l.id,
+				outcome: "gone" as const,
+				changes: changedFields(before, await snapshot(db, l.id)),
+				problems: [],
+			};
+		}
+		if (fresh.listing.externalId !== l.externalId)
+			throw new Error(
+				`${l.store} answered with listing ${fresh.listing.externalId} for ${l.externalId}`,
+			);
+		await settleSentSkuChanges(db, l, fresh.listing.externalSku);
+
+		let now = l.id;
+		if (replace) {
+			const sameSku =
+				(l.externalSku?.trim() || null) ===
+				(fresh.listing.externalSku?.trim() || null);
+			now = await db.transaction(async (tx) => {
+				await tx.delete(listings).where(eq(listings.id, l.id));
+				const [row] = await tx
+					.insert(listings)
+					.values({
+						...fresh.listing,
+						storeId: l.storeId,
+						productId: sameSku ? l.productId : null,
+					})
+					.returning({ id: listings.id });
+				return row.id;
+			});
+		}
+		// For a replace this writes nothing new, but unmatches it as a pass
+		// would if its product was archived or it can't sell a bundle.
+		await syncListings(db, l.storeId, [fresh.listing]);
+		const matched = await matchListings(db);
+		if (fresh.imageUrl)
+			await fillProductImages(db, l.storeId, [
+				{ externalId: l.externalId, imageUrl: fresh.imageUrl },
+			]);
+		const caughtUp = await applyListingsToOrders(
+			db,
+			matched.mapped,
+			await stockLocations(db),
+		);
+		const changes = changedFields(before, await snapshot(db, now));
+		return {
+			listingId: now,
+			outcome: replace
+				? ("replaced" as const)
+				: changes.length > 0
+					? ("updated" as const)
+					: ("current" as const),
+			changes,
+			// Matching runs for every listing; only this one's skip is news here.
+			problems: [
+				...matched.skipped.filter((s) =>
+					s.startsWith(`${fresh.listing.externalSku}:`),
+				),
+				...caughtUp.problems,
+			],
+		};
+	});
+	if (done === null)
+		throw new LedgerError(
+			`A sync of ${l.store} is running; try again in a minute`,
+		);
+	return done;
+}

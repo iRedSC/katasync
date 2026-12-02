@@ -344,7 +344,7 @@ export function ebayListingsPage(body: string): {
 	};
 }
 
-async function activeListings(): Promise<ChannelListing[]> {
+export async function activeListings(): Promise<ChannelListing[]> {
 	const all: ChannelListing[] = [];
 	for (let page = 1, pages = 1; page <= pages; page++) {
 		const response = await fetch(`${API}/ws/api.dll`, {
