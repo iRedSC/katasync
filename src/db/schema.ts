@@ -115,7 +115,13 @@ export const products = pgTable(
 		}),
 		// What sets this apart within its group, e.g. "12 x 9 x 2".
 		variantName: text(),
+		// An http(s) address, or /products/photo/<id> for one uploaded here
+		// (productPhotos).
 		imageUrl: text(),
+		// The photo (or its absence) is someone's choice: syncs never fill it
+		// in. Refreshing from the listing, asked for, takes it back to the
+		// listing's. Rules live in src/products/image.ts.
+		imageByHand: boolean().notNull().default(false),
 		// Free-form type for filtering and reports, e.g. "Flat Box".
 		category: text(),
 		// UPC/EAN. Unique so a scan finds exactly one product.
@@ -631,6 +637,16 @@ export const listings = pgTable(
 		productType: text(),
 		vendor: text(),
 		status: text(),
+		// What the channel shows for it, which refreshing a product from its
+		// listing takes (src/products/refresh.ts): its photo, barcode, and
+		// variant (e.g. "12 x 9 x 2"; null for a product without variants).
+		// Kept only while detailsReported: channels that don't report them
+		// (all but Shopify) leave these null and it false, which is not the
+		// same as a listing with none.
+		imageUrl: text(),
+		barcode: text(),
+		variantTitle: text(),
+		detailsReported: boolean().notNull().default(false),
 		// Null until someone maps it.
 		productId: integer().references(() => products.id),
 		stockPush: jsonb().$type<ListingStockPush>(),
@@ -643,6 +659,10 @@ export const listings = pgTable(
 	(t) => [
 		unique("listings_store_external_id").on(t.storeId, t.externalId),
 		index("listings_product_idx").on(t.productId),
+		check(
+			"listings_details_reported",
+			sql`${t.detailsReported} or (${t.imageUrl} is null and ${t.barcode} is null and ${t.variantTitle} is null)`,
+		),
 	],
 );
 
@@ -2021,6 +2041,30 @@ export const catalogPhotos = pgTable(
 	],
 );
 
+// Product photos uploaded here, as uploaded and shrunk: JPEG, PNG, or
+// WebP, checked by their bytes. A product shows one by its imageUrl
+// (/products/photo/<id>). Never change, so browsers keep them, and old ones
+// stay, so undo can put one back.
+export const productPhotos = pgTable(
+	"product_photos",
+	{
+		id: integer().primaryKey().generatedAlwaysAsIdentity(),
+		contentType: text().notNull(),
+		data: bytea().notNull(),
+		createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+	},
+	(t) => [
+		check(
+			"product_photos_type",
+			sql`${t.contentType} in ('image/jpeg', 'image/png', 'image/webp')`,
+		),
+		check(
+			"product_photos_size",
+			sql`octet_length(${t.data}) between 1 and 2000000`,
+		),
+	],
+);
+
 // Which catalogs a supplier sells. A supplier sells every product in a
 // catalog it carries, at the terms in productSuppliers.
 export const supplierCatalogs = pgTable(
@@ -3094,6 +3138,17 @@ export const damagePhotoUploads = pgTable("damage_photo_uploads", {
 	damageId: integer()
 		.notNull()
 		.references(() => purchaseOrderDamages.id, { onDelete: "cascade" }),
+	expiresAt: timestamp({ withTimezone: true }).notNull(),
+});
+
+// A link that sets one product's photo without a session, for Claude to
+// upload from its shell (product_image_upload_link). Only the token's
+// SHA-256 is kept.
+export const productPhotoUploads = pgTable("product_photo_uploads", {
+	tokenHash: text().primaryKey(),
+	productId: integer()
+		.notNull()
+		.references(() => products.id, { onDelete: "cascade" }),
 	expiresAt: timestamp({ withTimezone: true }).notNull(),
 });
 
