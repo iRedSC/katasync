@@ -5,7 +5,7 @@ import { LedgerError } from "#/inventory/ledger";
 import { listingEnded } from "#/products/archive";
 import { lockSku, skuHolder } from "#/products/sku";
 import { lockListings, mapListings } from "./listing-claims";
-import { namesProduct, noSkuChange } from "./listing-sku";
+import { namesProduct, noSkuChange, skuPushedHere } from "./listing-sku";
 import { awaitingProduct } from "./unmatched";
 
 export type ChannelListing = {
@@ -141,9 +141,12 @@ const INSERT_BATCH = 1000;
 const skuWas = sql`nullif(btrim(${listings.externalSku}), '')`;
 const skuNow = sql`nullif(btrim(excluded.external_sku), '')`;
 const skuChanged = sql`(lower(${skuWas}) is distinct from lower(${skuNow}))`;
-// The new SKU names the listing's product, or puts back the SKU it had.
+// The new SKU names the listing's product, puts back the SKU it had, or is
+// the one katasync last pushed to this listing on its channel
+// (listing-sku-push.ts): a change made here is not one to decide again.
 const skuSettles = sql`(${namesProduct(sql`excluded.external_sku`, listings.productId)}
-	or (${listings.skuChangedAt} is not null and lower(${skuNow}) is not distinct from lower(nullif(btrim(${listings.skuChangedFrom}), ''))))`;
+	or (${listings.skuChangedAt} is not null and lower(${skuNow}) is not distinct from lower(nullif(btrim(${listings.skuChangedFrom}), '')))
+	or ${skuPushedHere})`;
 
 async function upsertListings(
 	tx: Db,

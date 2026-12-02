@@ -1,7 +1,8 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { ChevronRight, Link2 } from "lucide-react";
 import { useState } from "react";
 import type { SkuChange, SkuDecision } from "#/channels/sku-changes";
+import { DisagreeQueue } from "#/components/listings/disagree-queue";
 import { MatchPicker, resolveItem } from "#/components/match-picker";
 import { Card, EmptyState, Page } from "#/components/page";
 import { ProductImage } from "#/components/product";
@@ -20,19 +21,70 @@ import {
 	type SettledSkuChange,
 } from "#/server/catalog/sku-changes";
 
+import { listDisagreements } from "#/server/catalog/listing-fixes";
+
+type View = "unmatched" | "disagree";
+
 export const Route = createFileRoute("/listings")({
-	loader: async () => {
+	validateSearch: (search: Record<string, unknown>): { view?: "disagree" } =>
+		search.view === "disagree" ? { view: "disagree" } : {},
+	loaderDeps: ({ search }) => ({ view: search.view ?? "unmatched" }),
+	loader: async ({ deps }) => {
+		if (deps.view === "disagree")
+			return { view: "disagree" as const, flagged: await listDisagreements() };
 		const [items, changes] = await Promise.all([
 			listUnmatchedItems({ data: {} }),
 			getSkuChanges(),
 		]);
-		return { items, changes };
+		return { view: "unmatched" as const, items, changes };
 	},
-	component: Queue,
+	component: Listings,
 	pendingComponent: () => <ListSkeleton title="Listings to fix" />,
 });
 
 type Item = Awaited<ReturnType<typeof listUnmatchedItems>>[number];
+
+const tab = (active: boolean) =>
+	cn(
+		"inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 font-medium",
+		active
+			? "bg-surface-strong text-foreground"
+			: "text-muted-foreground hover:bg-surface hover:text-foreground",
+	);
+
+// Listings that need someone: ones no product backs, and matched ones that
+// look like they sell something else.
+function Tabs({ view }: { view: View }) {
+	return (
+		<nav className="flex gap-1">
+			<Link to="/listings" className={tab(view === "unmatched")}>
+				To fix
+			</Link>
+			<Link
+				to="/listings"
+				search={{ view: "disagree" }}
+				className={tab(view === "disagree")}
+			>
+				Disagree
+			</Link>
+		</nav>
+	);
+}
+
+function Listings() {
+	const data = Route.useLoaderData();
+	return data.view === "disagree" ? (
+		<Page
+			title="Listings that disagree"
+			width="wide"
+			actions={<Tabs view="disagree" />}
+		>
+			<DisagreeQueue flagged={data.flagged} />
+		</Page>
+	) : (
+		<Queue loaded={data} />
+	);
+}
 
 const key = (i: Item) => i.listingIds.join("-");
 const changeKey = (c: SkuChange) => `sku-${c.listingId}`;
@@ -99,8 +151,11 @@ async function decide(change: SkuChange, decision: SkuDecision) {
 	return true;
 }
 
-function Queue() {
-	const loaded = Route.useLoaderData();
+function Queue({
+	loaded,
+}: {
+	loaded: { items: Item[]; changes: SkuChange[] };
+}) {
 	const items = queueData.useData("all", loaded.items);
 	const changes = changesData.useData("all", loaded.changes);
 	const [selectedKey, setSelectedKey] = useState<string | null>(null);
@@ -134,7 +189,7 @@ function Queue() {
 
 	if (items.length === 0 && changes.length === 0)
 		return (
-			<Page title="Listings to fix">
+			<Page title="Listings to fix" actions={<Tabs view="unmatched" />}>
 				<Card>
 					<EmptyState icon={Link2} title="All matched" />
 				</Card>
@@ -156,7 +211,11 @@ function Queue() {
 	);
 
 	return (
-		<Page title="Listings to fix" width="wide">
+		<Page
+			title="Listings to fix"
+			width="wide"
+			actions={<Tabs view="unmatched" />}
+		>
 			<Card flush>
 				<div className="grid min-h-[32rem] md:grid-cols-[22rem_minmax(0,1fr)]">
 					<nav className="max-h-[75vh] overflow-y-auto border-b md:border-r md:border-b-0">

@@ -700,6 +700,82 @@ export const listings = pgTable(
 	],
 );
 
+// What src/channels/listing-checks.ts compares a matched listing on: its
+// SKU against its product's, and its title against its product's name.
+export const listingCheck = pgEnum("listing_check", ["sku", "title"]);
+
+// Someone looked at a listing's flag and said it's right. Holds what the
+// listing was then, so the flag comes back once its SKU, title or product
+// changes. Gone with the listing. Who said so is in audit_events.
+export const listingCheckReviews = pgTable(
+	"listing_check_reviews",
+	{
+		listingId: integer()
+			.notNull()
+			.references(() => listings.id, { onDelete: "cascade" }),
+		check: listingCheck().notNull(),
+		productId: integer()
+			.notNull()
+			.references(() => products.id, { onDelete: "cascade" }),
+		externalSku: text(),
+		title: text().notNull(),
+		reviewedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+	},
+	(t) => [primaryKey({ columns: [t.listingId, t.check] })],
+);
+
+// sent: asked of the channel, no answer yet. One left sent means the answer
+// was lost, so the channel may or may not have the new SKU.
+export const listingSkuPushState = pgEnum("listing_sku_push_state", [
+	"sent",
+	"confirmed",
+	"refused",
+]);
+
+// Every SKU change katasync made to a listing on its channel
+// (src/channels/listing-sku-push.ts): the record of what was changed there, and
+// how a sync seeing the new SKU knows katasync made it. Who asked is in
+// audit_events. Kept by store and external ID, so it outlives the listing
+// row.
+export const listingSkuPushes = pgTable(
+	"listing_sku_pushes",
+	{
+		id: integer().primaryKey().generatedAlwaysAsIdentity(),
+		storeId: integer()
+			.notNull()
+			.references(() => stores.id),
+		listingId: integer().references(() => listings.id, {
+			onDelete: "set null",
+		}),
+		externalId: text().notNull(),
+		fromSku: text(),
+		toSku: text().notNull(),
+		// The listing's external ID once the channel took it: the same, except
+		// on eBay, where a listing is keyed by its SKU.
+		toExternalId: text(),
+		state: listingSkuPushState().notNull().default("sent"),
+		// The channel's refusal.
+		error: text(),
+		createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+		settledAt: timestamp({ withTimezone: true }),
+	},
+	(t) => [
+		index("listing_sku_pushes_external_idx").on(t.storeId, t.externalId),
+		check(
+			"listing_sku_pushes_settled",
+			sql`(${t.state} = 'sent') = (${t.settledAt} is null)`,
+		),
+		check(
+			"listing_sku_pushes_refused",
+			sql`(${t.state} = 'refused') = (${t.error} is not null)`,
+		),
+		check(
+			"listing_sku_pushes_confirmed",
+			sql`(${t.state} = 'confirmed') = (${t.toExternalId} is not null)`,
+		),
+	],
+);
+
 // Marketplaces (Amazon, eBay, TikTok, and TikTok orders Shopify relays)
 // collect sales tax and pay it to the state themselves; on our own Shopify
 // sales, online and in the store, we do.

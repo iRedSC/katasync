@@ -7,7 +7,12 @@ import {
 	sql,
 } from "drizzle-orm";
 import type { Db } from "#/db/client";
-import { listings, productAliases, products } from "#/db/schema";
+import {
+	listingSkuPushes,
+	listings,
+	productAliases,
+	products,
+} from "#/db/schema";
 
 // Whether a matched listing's channel SKU still names the product it sells:
 // the product's SKU in any capitals, or one of its aliases. A listing with
@@ -46,3 +51,13 @@ export async function settleNamedSkuChanges(tx: Db, productIds: number[]) {
 		.returning({ id: listings.id });
 	return settled.map((l) => l.id);
 }
+
+// The same test as skuSetByKatasync (listing-sku-push.ts), inside a listings upsert: the SKU the
+// channel reports (excluded.external_sku) is the one the latest push to the
+// row's listing that wasn't refused set there.
+export const skuPushedHere = sql<boolean>`(btrim(excluded.external_sku) = (
+	select p.to_sku from ${listingSkuPushes} p
+	where p.store_id = ${listings.storeId}
+		and p.state <> 'refused'
+		and (p.external_id = ${listings.externalId} or p.to_external_id = ${listings.externalId})
+	order by p.id desc limit 1))`;

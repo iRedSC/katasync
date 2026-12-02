@@ -148,6 +148,18 @@
     30%, 50%, 70% { transform: translateX(-5px); }
     40%, 60% { transform: translateX(5px); }
   }
+  /* Just changed: the background lights up and fades back, once. */
+  --animate-changed: changed 2.4s ease-out both;
+  @keyframes changed {
+    from { background-color: var(--warning-surface); }
+    to { background-color: transparent; }
+  }
+  /* Checked and found as it was: a green light that fades back, once. */
+  --animate-confirmed: confirmed 1.6s ease-out both;
+  @keyframes confirmed {
+    from { background-color: var(--success-surface); }
+    to { background-color: transparent; }
+  }
   /* Rounded rects, never pills; `full` is for circles only. */
   --radius-sm: 4px; /* checkboxes, small chips */
   --radius-md: 5px; /* a control nested in another */

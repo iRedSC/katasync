@@ -557,7 +557,7 @@ export async function takeOver(
 	});
 }
 
-const productsPage = type({
+export const productsPage = type({
 	"products?": type({
 		id: "string",
 		title: "string",
