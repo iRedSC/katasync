@@ -1,7 +1,9 @@
 -- order_profit as in 0090, except that a report whose labels are still to
 -- come (TikTok's estimate before settlement, which has fees but no labels)
 -- doesn't end TikTok's label stand-in, and with no labels of its own leaves
--- them awaiting rather than missing.
+-- them awaiting rather than missing. Labels are a stand-in only from the
+-- report that says so, and whenever TikTok's stand-in is counted, even
+-- beside other known labels.
 CREATE OR REPLACE VIEW "order_profit" AS
 WITH sold_on AS (
 	-- Where it was really sold: a relayed TikTok order is TikTok's.
@@ -27,11 +29,14 @@ charges AS (
 		sum(ch."amount") FILTER (WHERE ch."kind" = 'fee') AS "fees",
 		sum(ch."amount") FILTER (WHERE ch."kind" = 'label') AS "labels",
 		count(*) FILTER (WHERE ch."kind" = 'label') AS "label_lines",
+		-- Label lines from a report that says its labels are a stand-in.
+		count(*) FILTER (WHERE ch."kind" = 'label' AND rp."labels_pending") AS "pending_label_lines",
 		sum(ch."amount") FILTER (WHERE ch."kind" = 'postage_adjustment') AS "postage_adjustments",
 		sum(ch."amount") FILTER (WHERE ch."kind" = 'refund' AND ch."billed_by" = so."sold_on") AS "refunds",
 		sum(ch."amount") FILTER (WHERE ch."kind" = 'adjustment') AS "adjustments"
 	FROM "order_charges" ch
 	JOIN sold_on so ON so."order_id" = ch."order_id"
+	JOIN "order_cost_reports" rp ON rp."order_id" = ch."order_id" AND rp."billed_by" = ch."billed_by"
 	GROUP BY ch."order_id"
 ),
 -- Each live katasync label, with each of its dispatch's orders' share.
@@ -97,6 +102,7 @@ base AS (
 		c."fees",
 		coalesce(c."labels", 0) AS "reported_labels",
 		coalesce(c."label_lines", 0) AS "label_lines",
+		coalesce(c."pending_label_lines", 0) AS "pending_label_lines",
 		coalesce(c."postage_adjustments", 0) + coalesce(kl."rebilled", 0) AS "postage_adjustments",
 		coalesce(c."refunds", 0) AS "refunds",
 		coalesce(c."adjustments", 0) AS "adjustments",
@@ -155,8 +161,9 @@ SELECT
 		-- Not confirmed yet (Amazon's Pending), so nothing has shipped, FBA
 		-- or not.
 		WHEN "fulfillment_status" = 'AWAITING_PAYMENT' THEN 'not_shipped'
-		WHEN ("labels_pending" AND "label_lines" > 0)
-			OR ("uses_stand_in" AND "label_lines" = 0 AND "bought" IS NULL) THEN 'stand_in'
+		-- Any stand-in counted keeps the labels provisional, whatever else
+		-- is known.
+		WHEN "pending_label_lines" > 0 OR "uses_stand_in" THEN 'stand_in'
 		WHEN "label_lines" > 0 OR "bought" IS NOT NULL THEN 'known'
 		WHEN "fulfilled_by_channel" OR "no_label"
 			OR "fulfillment_status" = 'FULFILLMENT_NOT_REQUIRED' THEN 'not_needed'

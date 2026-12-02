@@ -353,6 +353,58 @@ describe("order_profit", () => {
 		});
 	});
 
+	test("TikTok's stand-in keeps labels provisional beside a label bought elsewhere", async () => {
+		const { id } = await order(
+			"#7c",
+			[{ unitPrice: 25, quantity: 1, unitCost: 10 }],
+			{ marketplaceOrderId: "tiktok:580" },
+		);
+		await addDispatch(db, {
+			orderIds: [id],
+			boxes: [
+				{ provider: "tiktok", cost: 6 },
+				{ provider: "shippo", cost: 4 },
+			],
+		});
+		await saveCostReport(db, {
+			orderId: id,
+			billedBy: "tiktok",
+			settled: false,
+			labelsPending: true,
+			charges: [{ kind: "fee", description: "Referral fee", amount: 1.5 }],
+		});
+		expect(await profit(id)).toMatchObject({
+			labels: 10,
+			labelsStatus: "stand_in",
+			complete: false,
+		});
+	});
+
+	test("TikTok's estimate doesn't make Shopify's known labels a stand-in", async () => {
+		const { id } = await order(
+			"#7d",
+			[{ unitPrice: 25, quantity: 1, unitCost: 10 }],
+			{ marketplaceOrderId: "tiktok:581" },
+		);
+		await saveCostReport(db, {
+			orderId: id,
+			billedBy: "shopify",
+			settled: false,
+			charges: [{ kind: "label", description: "Labels", amount: 5 }],
+		});
+		await saveCostReport(db, {
+			orderId: id,
+			billedBy: "tiktok",
+			settled: false,
+			labelsPending: true,
+			charges: [{ kind: "fee", description: "Referral fee", amount: 1.5 }],
+		});
+		expect(await profit(id)).toMatchObject({
+			labels: 5,
+			labelsStatus: "known",
+		});
+	});
+
 	test("a cancelled order sharing a box leaves its share to the others", async () => {
 		const kept = await order("#13", [
 			{ unitPrice: 10, quantity: 1, unitCost: 4 },
