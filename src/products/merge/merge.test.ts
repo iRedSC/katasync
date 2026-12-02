@@ -2,12 +2,14 @@ import { and, eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, test } from "vitest";
 import { autoMapListings } from "#/channels/listings";
 import type { Db } from "#/db/client";
+import { repairParts, repairs, repairTools } from "#/db/repair-schema";
 import * as schema from "#/db/schema";
 import { channelOrder } from "#/inventory/commitments.fixtures";
 import { setRecipe } from "#/inventory/recipes";
 import { createTestDb } from "#/test/db";
 import { mergeProducts } from "./merge";
 import { mergeWorld } from "./merge.fixtures";
+import { undoMerge } from "./undo";
 
 let db: Db;
 let w: Awaited<ReturnType<typeof mergeWorld>>;
@@ -274,5 +276,94 @@ describe("merging a product into another", () => {
 		});
 		await merge();
 		expect((await w.productOf(older.id)).mergedIntoId).toBe(w.target.id);
+	});
+
+	test("repairs, refurbs, and PO history move too, and go back on undo", async () => {
+		const other = await w.product("OTHER");
+		const refurb = await w.product("CA-D200-R1", {
+			refurbishedFromId: w.source.id,
+			condition: "used",
+		});
+		const [repair] = await db
+			.insert(repairs)
+			.values({ kind: "bench", productId: w.source.id })
+			.returning();
+		const [tool] = await db
+			.insert(repairTools)
+			.values({ repairId: repair.id, tool: "Adapter", productId: w.source.id })
+			.returning();
+		const [part] = await db
+			.insert(repairParts)
+			.values({ repairId: repair.id, productId: w.source.id, quantity: 1 })
+			.returning();
+		const po = await w.po(await w.supplier("ACME"), "sent", []);
+		const [amendment] = await db
+			.insert(schema.purchaseOrderAmendments)
+			.values({ purchaseOrderId: po, productId: w.source.id, kind: "cost" })
+			.returning();
+		const [flag] = await db
+			.insert(schema.poFlags)
+			.values({
+				purchaseOrderId: po,
+				productId: w.source.id,
+				kind: "price",
+				value: 2,
+				note: "Up",
+				by: "staff",
+			})
+			.returning();
+		await db.insert(schema.purchaseOrderSentSets).values({
+			purchaseOrderId: po,
+			setProductId: w.source.id,
+			sets: 1,
+		});
+		await db.insert(schema.purchaseOrderSkippedParts).values({
+			purchaseOrderId: po,
+			setProductId: other.id,
+			partProductId: w.source.id,
+		});
+		const columns = async () => ({
+			refurb: (await w.productOf(refurb.id)).refurbishedFromId,
+			repair: (
+				await db.select().from(repairs).where(eq(repairs.id, repair.id))
+			)[0].productId,
+			tool: (
+				await db.select().from(repairTools).where(eq(repairTools.id, tool.id))
+			)[0].productId,
+			part: (
+				await db.select().from(repairParts).where(eq(repairParts.id, part.id))
+			)[0].productId,
+			amendment: (
+				await db
+					.select()
+					.from(schema.purchaseOrderAmendments)
+					.where(eq(schema.purchaseOrderAmendments.id, amendment.id))
+			)[0].productId,
+			flag: (
+				await db
+					.select()
+					.from(schema.poFlags)
+					.where(eq(schema.poFlags.id, flag.id))
+			)[0].productId,
+			sent: (await db.select().from(schema.purchaseOrderSentSets))[0]
+				.setProductId,
+			skipped: (await db.select().from(schema.purchaseOrderSkippedParts))[0]
+				.partProductId,
+		});
+		const all = (id: number) => ({
+			refurb: id,
+			repair: id,
+			tool: id,
+			part: id,
+			amendment: id,
+			flag: id,
+			sent: id,
+			skipped: id,
+		});
+
+		const done = await merge();
+		expect(await columns()).toEqual(all(w.target.id));
+		await undoMerge(db, done.mergeId ?? 0);
+		expect(await columns()).toEqual(all(w.source.id));
 	});
 });
