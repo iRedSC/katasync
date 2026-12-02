@@ -1359,6 +1359,13 @@
       "when": 1796241802977,
       "tag": "0193_listing_sku_changes",
       "breakpoints": true
+    },
+    {
+      "idx": 194,
+      "version": "7",
+      "when": 1796241812010,
+      "tag": "0194_price_lists_and_tiers",
+      "breakpoints": true
     }
   ]
 }

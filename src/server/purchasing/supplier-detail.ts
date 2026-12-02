@@ -29,6 +29,7 @@ import { discountOf } from "#/purchasing/discount";
 import { leadTimes } from "#/purchasing/forecast";
 import { receivedByLine, supplierRows } from "#/purchasing/load";
 import { PurchaseOrderError } from "#/purchasing/orders";
+import { priceListImportsOf, priceSources } from "#/purchasing/price-lists";
 import { purchaseOrderStatus } from "#/purchasing/status";
 import {
 	monthlySpend,
@@ -37,6 +38,7 @@ import {
 	spendOf,
 	topBought,
 } from "#/purchasing/supplier-stats";
+import { tierSpendOf } from "#/purchasing/tiers";
 import { leadTimeOf } from "./suppliers";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -155,78 +157,91 @@ export const getSupplierDetail = createServerFn({ method: "GET" })
 		const db = getDb();
 		const now = new Date();
 		const received = receivedByLine(db);
-		const [[supplier], lead, catalogs, lines, orders, packages, selling] =
-			await Promise.all([
-				db
-					.select({ ...getTableColumns(suppliers), contacts: contactsColumn })
-					.from(suppliers)
-					.where(eq(suppliers.id, id)),
-				leadTimes(db, [id]),
-				listCatalogs(db),
-				orderedLines(
-					db,
-					and(
-						eq(purchaseOrders.supplierId, id),
-						ne(purchaseOrders.status, "cancelled"),
-					),
+		const [
+			[supplier],
+			lead,
+			catalogs,
+			lines,
+			orders,
+			packages,
+			selling,
+			[tiers],
+			imports,
+			sources,
+		] = await Promise.all([
+			db
+				.select({ ...getTableColumns(suppliers), contacts: contactsColumn })
+				.from(suppliers)
+				.where(eq(suppliers.id, id)),
+			leadTimes(db, [id]),
+			listCatalogs(db),
+			orderedLines(
+				db,
+				and(
+					eq(purchaseOrders.supplierId, id),
+					ne(purchaseOrders.status, "cancelled"),
 				),
-				db
-					.select({
-						id: purchaseOrders.id,
-						status: purchaseOrders.status,
-						sentAt: purchaseOrders.sentAt,
-						expectedAt: purchaseOrders.expectedAt,
-						closedAt: purchaseOrders.closedAt,
-						createdAt: purchaseOrders.createdAt,
-						lines: sql<number>`count(${purchaseOrderLines.id})::int`,
-						ordered: sql<number>`coalesce(sum(${purchaseOrderLines.quantity} * ${purchaseOrderLines.packSize}), 0)::int`,
-						received: sql<number>`coalesce(sum(least(coalesce(${received.units}, 0), ${purchaseOrderLines.quantity}) * ${purchaseOrderLines.packSize}), 0)::int`,
-					})
-					.from(purchaseOrders)
-					.leftJoin(
-						purchaseOrderLines,
-						eq(purchaseOrderLines.purchaseOrderId, purchaseOrders.id),
-					)
-					.leftJoin(received, eq(received.lineId, purchaseOrderLines.id))
-					.where(eq(purchaseOrders.supplierId, id))
-					.groupBy(purchaseOrders.id)
-					.orderBy(desc(purchaseOrders.id)),
-				db
-					.select({
-						purchaseOrderId: purchaseOrderTracking.purchaseOrderId,
-						arrived: sql<number>`count(*) filter (where ${purchaseOrderTracking.status} = 'DELIVERED')::int`,
-						total: sql<number>`count(*)::int`,
-					})
-					.from(purchaseOrderTracking)
-					.innerJoin(
-						purchaseOrders,
-						eq(purchaseOrders.id, purchaseOrderTracking.purchaseOrderId),
-					)
-					.where(eq(purchaseOrders.supplierId, id))
-					.groupBy(purchaseOrderTracking.purchaseOrderId),
-				// What it sells, by units sold lately. Tool sets count as parts.
-				db
-					.select({
-						productId: supplierOffers.productId,
-						cheapest: supplierOffers.cheapest,
-						units: sql<number>`coalesce(sum(${salesUnits.units}), 0)::int`,
-					})
-					.from(supplierOffers)
-					.leftJoin(
-						salesUnits,
-						and(
-							eq(salesUnits.productId, supplierOffers.productId),
-							gte(
-								salesUnits.placedAt,
-								new Date(now.getTime() - SELLING_DAYS * DAY),
-							),
+			),
+			db
+				.select({
+					id: purchaseOrders.id,
+					status: purchaseOrders.status,
+					sentAt: purchaseOrders.sentAt,
+					expectedAt: purchaseOrders.expectedAt,
+					closedAt: purchaseOrders.closedAt,
+					createdAt: purchaseOrders.createdAt,
+					lines: sql<number>`count(${purchaseOrderLines.id})::int`,
+					ordered: sql<number>`coalesce(sum(${purchaseOrderLines.quantity} * ${purchaseOrderLines.packSize}), 0)::int`,
+					received: sql<number>`coalesce(sum(least(coalesce(${received.units}, 0), ${purchaseOrderLines.quantity}) * ${purchaseOrderLines.packSize}), 0)::int`,
+				})
+				.from(purchaseOrders)
+				.leftJoin(
+					purchaseOrderLines,
+					eq(purchaseOrderLines.purchaseOrderId, purchaseOrders.id),
+				)
+				.leftJoin(received, eq(received.lineId, purchaseOrderLines.id))
+				.where(eq(purchaseOrders.supplierId, id))
+				.groupBy(purchaseOrders.id)
+				.orderBy(desc(purchaseOrders.id)),
+			db
+				.select({
+					purchaseOrderId: purchaseOrderTracking.purchaseOrderId,
+					arrived: sql<number>`count(*) filter (where ${purchaseOrderTracking.status} = 'DELIVERED')::int`,
+					total: sql<number>`count(*)::int`,
+				})
+				.from(purchaseOrderTracking)
+				.innerJoin(
+					purchaseOrders,
+					eq(purchaseOrders.id, purchaseOrderTracking.purchaseOrderId),
+				)
+				.where(eq(purchaseOrders.supplierId, id))
+				.groupBy(purchaseOrderTracking.purchaseOrderId),
+			// What it sells, by units sold lately. Tool sets count as parts.
+			db
+				.select({
+					productId: supplierOffers.productId,
+					cheapest: supplierOffers.cheapest,
+					units: sql<number>`coalesce(sum(${salesUnits.units}), 0)::int`,
+				})
+				.from(supplierOffers)
+				.leftJoin(
+					salesUnits,
+					and(
+						eq(salesUnits.productId, supplierOffers.productId),
+						gte(
+							salesUnits.placedAt,
+							new Date(now.getTime() - SELLING_DAYS * DAY),
 						),
-					)
-					.where(eq(supplierOffers.supplierId, id))
-					.groupBy(supplierOffers.productId, supplierOffers.cheapest)
-					.orderBy(desc(sql`3`))
-					.limit(10),
-			]);
+					),
+				)
+				.where(eq(supplierOffers.supplierId, id))
+				.groupBy(supplierOffers.productId, supplierOffers.cheapest)
+				.orderBy(desc(sql`3`))
+				.limit(10),
+			tierSpendOf(db, [id], now),
+			priceListImportsOf(db, id),
+			priceSources(db, id),
+		]);
 		if (!supplier) throw new PurchaseOrderError("No such supplier");
 
 		const totals = poCents(lines);
@@ -281,6 +296,12 @@ export const getSupplierDetail = createServerFn({ method: "GET" })
 			topByCents: withProduct(byCents),
 			topSelling: withProduct(sold),
 			sellingDays: SELLING_DAYS,
+			tiers,
+			// Each import with how many products' prices still come from it.
+			priceLists: imports.map((i) => ({
+				...i,
+				current: sources.filter((s) => s.importId === i.id).length,
+			})),
 		};
 	});
 

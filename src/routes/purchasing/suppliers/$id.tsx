@@ -13,6 +13,8 @@ import {
 	TopBought,
 	TopSelling,
 } from "#/components/supplier-page/insights";
+import { PriceListsCard } from "#/components/supplier-page/price-lists-card";
+import { TierProgress } from "#/components/supplier-page/tier-progress";
 import { Button } from "#/components/ui/button";
 import { optimistic } from "#/lib/optimism";
 import { telHref } from "#/lib/phone";
@@ -83,6 +85,8 @@ function SupplierPage() {
 				</div>
 				<div className="flex flex-col gap-4">
 					<ContactCard s={s} onEdit={() => setEditing(true)} />
+					<TierProgress d={d} />
+					<PriceListsCard d={d} />
 					<Card title="Catalogs">
 						<p className="mb-2 text-xs text-muted-foreground">
 							It sells everything in the catalogs it carries.
