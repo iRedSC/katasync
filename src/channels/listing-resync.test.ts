@@ -1,8 +1,9 @@
 import { and, eq } from "drizzle-orm";
-import { beforeEach, describe, expect, test } from "vitest";
+import { beforeEach, describe, expect, test, vi } from "vitest";
 import type { Db } from "#/db/client";
 import * as schema from "#/db/schema";
 import { createProduct, createTestDb } from "#/test/db";
+import { shopifyRemote } from "./listing-remote";
 import { busy, fakeRemotes, noHold } from "./listing-remote.fixtures";
 import { resyncListing } from "./listing-resync";
 import { type ChannelListing, mapListing, syncListings } from "./listings";
@@ -200,5 +201,67 @@ describe("resyncListing", () => {
 			resyncListing(db, id, { remotes: fake.remotes, hold: busy }),
 		).rejects.toThrow(/running/);
 		expect((await row(id)).title).toBe(shown.title);
+	});
+});
+
+// Through the real Shopify read, so a re-sync records what a sync would:
+// refreshing a product reads the listing's photo, barcode and variant.
+describe("a Shopify re-sync", () => {
+	beforeEach(async () => {
+		vi.stubEnv("SHOPIFY_STORE_DOMAIN", "example.invalid");
+		vi.stubEnv("SHOPIFY_ADMIN_TOKEN", "fixture");
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () =>
+				Response.json({
+					data: {
+						productVariant: {
+							id: shown.externalId,
+							sku: "CAN-H9200",
+							displayName: "NyCor H9200 Adapter - Brass",
+							title: "Brass",
+							barcode: "012345",
+							image: { url: "https://cdn/brass.jpg" },
+							inventoryItem: { id: "gid://i/1" },
+							product: {
+								tags: [],
+								productType: "",
+								vendor: "",
+								status: "ACTIVE",
+								featuredMedia: null,
+							},
+						},
+					},
+				}),
+			),
+		);
+		await syncListings(db, shopify, [
+			{
+				...shown,
+				details: {
+					imageUrl: "https://cdn/old.jpg",
+					barcode: null,
+					variantTitle: null,
+				},
+			},
+		]);
+	});
+
+	test.each([
+		false,
+		true,
+	])("takes the variant's details (replace %s)", async (replace) => {
+		const [{ id }] = await db.select().from(schema.listings);
+		const r = await resyncListing(db, id, {
+			replace,
+			remotes: { ...fake.remotes, shopify: shopifyRemote },
+			hold: noHold,
+		});
+		expect(await row(r.listingId)).toMatchObject({
+			imageUrl: "https://cdn/brass.jpg",
+			barcode: "012345",
+			variantTitle: "Brass",
+			detailsReported: true,
+		});
 	});
 });

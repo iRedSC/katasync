@@ -3,8 +3,13 @@ import { XMLParser } from "fast-xml-parser";
 import { ebayStockPage, trading } from "#/stock-push/channels/ebay";
 import { MARKETPLACE_US, spApi } from "./amazon-api";
 import { activeListings, type EbayItemSkus } from "./ebay";
-import { type ChannelListing, cleanTitle } from "./listings";
+import type { ChannelListing } from "./listings";
 import { shopifyQuery, userErrors } from "./shopify/client";
+import {
+	shopifyVariant,
+	VARIANT_FIELDS,
+	variantListing,
+} from "./shopify/variant-listing";
 import { AMAZON_SKU_FIXED } from "./sku-support";
 import { productsPage, shopCipher, tiktokApi } from "./tiktok";
 
@@ -56,30 +61,14 @@ export type ListingRemotes = Record<
 // --- Shopify: a listing is a variant; its SKU lives on its inventory item.
 
 const variant = type({
-	productVariant: type({
-		id: "string",
-		sku: "string | null",
-		displayName: "string",
-		image: type({ url: "string" }).or("null"),
-		inventoryItem: { id: "string" },
-		product: {
-			tags: "string[]",
-			productType: "string",
-			vendor: "string",
-			status: "string",
-			featuredMedia: type({
-				preview: { image: type({ url: "string" }).or("null") },
-			}).or("null"),
-		},
-	}).or("null"),
+	productVariant: shopifyVariant
+		.and({ inventoryItem: { id: "string" } })
+		.or("null"),
 });
 
 const VARIANT_QUERY = `
 query Variant($id: ID!) {
-	productVariant(id: $id) {
-		id sku displayName image { url } inventoryItem { id }
-		product { tags productType vendor status featuredMedia { preview { image { url } } } }
-	}
+	productVariant(id: $id) { ${VARIANT_FIELDS} inventoryItem { id } }
 }`;
 
 const SKU_MUTATION = `
@@ -97,34 +86,20 @@ const skuResult = type({
 	},
 });
 
-async function shopifyVariant(id: string) {
+async function shopifyVariantOf(id: string) {
 	return variant.assert(await shopifyQuery(VARIANT_QUERY, { id }))
 		.productVariant;
 }
 
 export const shopifyRemote: ListingRemote = {
 	async fetch({ externalId }) {
-		const v = await shopifyVariant(externalId);
-		if (!v) return null;
-		return {
-			listing: {
-				externalId: v.id,
-				externalSku: v.sku || null,
-				title: cleanTitle(v.displayName),
-				fulfillment: "merchant",
-				tags: v.product.tags,
-				productType: v.product.productType || null,
-				vendor: v.product.vendor || null,
-				status: v.product.status,
-			},
-			imageUrl:
-				v.image?.url ?? v.product.featuredMedia?.preview.image?.url ?? null,
-		};
+		const v = await shopifyVariantOf(externalId);
+		return v && variantListing(v);
 	},
 	changeSku: {
 		can: true,
 		async change({ externalId }, sku) {
-			const v = await shopifyVariant(externalId);
+			const v = await shopifyVariantOf(externalId);
 			if (!v) throw new ChannelRefusal("Shopify doesn't list it any more");
 			const r = skuResult.assert(
 				await shopifyQuery(SKU_MUTATION, {
