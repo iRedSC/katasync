@@ -1,6 +1,9 @@
-import { beforeEach, describe, expect, test } from "vitest";
+import { beforeEach, describe, expect, test, vi } from "vitest";
 import type { Db } from "#/db/client";
 import * as schema from "#/db/schema";
+import { mapListing, syncListings } from "#/channels/listings";
+import { productForPhotoLink } from "#/products/image";
+import { productPhotoUploadResponse } from "#/products/photo-upload";
 import { createProduct } from "#/test/db";
 import { callTool, freshDb } from "./mcp.fixtures";
 
@@ -74,5 +77,93 @@ describe("over MCP", () => {
 		expect(
 			Object.fromEntries(levels.map((l) => [l.productId, l.onHand])),
 		).toEqual({ [blade]: 0, [kit]: 2 });
+	});
+
+	test("sets a product's photo by address or upload link", async () => {
+		vi.stubEnv("AUTH_ORIGIN", "https://katasync.test");
+		const bad = await tool("update_product", {
+			sku: "BLADE",
+			image_url: "ftp://x.example/a.jpg",
+		});
+		expect(bad).toMatchObject({ isError: true });
+		const set = await tool("update_product", {
+			sku: "BLADE",
+			image_url: "https://cdn.example/blade.jpg",
+		});
+		expect(set.data).toMatchObject({
+			imageUrl: "https://cdn.example/blade.jpg",
+			imageByHand: true,
+		});
+
+		const link = await tool("product_image_upload_link", { sku: "BLADE" });
+		expect(link.data.url).toMatch(
+			/^https:\/\/katasync\.test\/api\/uploads\/product-photo\//,
+		);
+		const token = String(link.data.url).split("/").pop() ?? "";
+		const productId = await productForPhotoLink(db, token);
+		expect(productId).toBe(blade);
+		const png = new Uint8Array([
+			0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0,
+		]);
+		const res = await productPhotoUploadResponse(
+			db,
+			blade,
+			new Request("https://k.test/up", { method: "POST", body: png }),
+		);
+		const body = await res.json();
+		expect(body).toMatchObject({
+			sku: "BLADE",
+			imageUrl: expect.stringMatching(/^\/products\/photo\/\d+$/),
+			before: "https://cdn.example/blade.jpg",
+		});
+		const back = await tool("update_product", {
+			sku: "BLADE",
+			image_url: body.before,
+		});
+		expect(back.data.imageUrl).toBe("https://cdn.example/blade.jpg");
+	});
+
+	test("refreshes products from their primary-store listing, each on its own", async () => {
+		const [store] = await db
+			.insert(schema.stores)
+			.values({ channel: "shopify", name: "Shopify", primary: true })
+			.returning();
+		await syncListings(db, store.id, [
+			{
+				externalId: "v1",
+				externalSku: "BLADE",
+				title: "Taping Blade 10in - Default Title",
+				fulfillment: "merchant",
+				details: { imageUrl: null, barcode: "555", variantTitle: null },
+			},
+		]);
+		const [listing] = await db.select().from(schema.listings);
+		await mapListing(db, listing.id, blade);
+		await createProduct(db, "LONELY", "simple");
+
+		const refreshed = await tool("refresh_products", {
+			skus: ["BLADE", "LONELY"],
+		});
+		expect(refreshed.data).toEqual([
+			{
+				sku: "BLADE",
+				outcome: "changed",
+				store: "Shopify",
+				changes: [
+					{ field: "name", before: "BLADE", after: "Taping Blade 10in" },
+					{ field: "barcode", before: null, after: "555" },
+				],
+				skipped: [],
+			},
+			{
+				sku: "LONELY",
+				outcome: "refused",
+				reason: "No listing on Shopify sells it; match one to it first",
+			},
+		]);
+		const again = await tool("refresh_products", { skus: ["BLADE"] });
+		expect(again.data).toEqual([
+			{ sku: "BLADE", outcome: "unchanged", store: "Shopify", skipped: [] },
+		]);
 	});
 });

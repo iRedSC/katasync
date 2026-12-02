@@ -12,7 +12,12 @@ const CAPABILITY_PATHS = [
 	"/api/shared-files/",
 ] as const;
 
-export type CapabilityPath = (typeof CAPABILITY_PATHS)[number];
+// Upload links added since are kept out of logs by the pattern's
+// /api/uploads/<kind>/ already; listing them above would change the pattern
+// drizzle/0153's trigger scrubs with.
+export type CapabilityPath =
+	| (typeof CAPABILITY_PATHS)[number]
+	| "/api/uploads/product-photo/";
 
 export const capabilityUrl = (path: CapabilityPath, token: string) =>
 	`${appOrigin()}${path}${token}`;
