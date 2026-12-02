@@ -75,4 +75,56 @@ describe("over MCP", () => {
 			Object.fromEntries(levels.map((l) => [l.productId, l.onHand])),
 		).toEqual({ [blade]: 0, [kit]: 2 });
 	});
+
+	test("groups variants by name, refuses a shared label, and undoes", async () => {
+		await createProduct(db, "GROOVE", "simple");
+		const grouped = await tool("set_variant_groups", {
+			products: [
+				{ sku: "BLADE", group: "Cutters", variant_name: "Blade" },
+				{ sku: "GROOVE", group: "Cutters", variant_name: "Groove" },
+			],
+		});
+		expect(grouped.data).toEqual([
+			{
+				sku: "BLADE",
+				before: null,
+				after: { group: "Cutters", variant_name: "Blade" },
+			},
+			{
+				sku: "GROOVE",
+				before: null,
+				after: { group: "Cutters", variant_name: "Groove" },
+			},
+		]);
+
+		const clash = await tool("update_product", {
+			sku: "GROOVE",
+			variant_name: "BLADE",
+		});
+		expect(clash).toMatchObject({ isError: true });
+		expect(clash.data).toMatch("Cutters already has a variant called BLADE");
+
+		const renamed = await tool("rename_variant_group", {
+			group: "cutters",
+			name: "Cutting wheels",
+		});
+		expect(renamed.data).toEqual({
+			before: "Cutters",
+			after: "Cutting wheels",
+		});
+
+		await tool("set_variant_groups", {
+			products: grouped.data.map(
+				(r: { sku: string; before: { group: string } | null }) => ({
+					sku: r.sku,
+					group: r.before?.group ?? null,
+				}),
+			),
+		});
+		expect(await db.select().from(schema.productGroups)).toEqual([]);
+		const rows = await db
+			.select({ groupId: schema.products.groupId })
+			.from(schema.products);
+		expect(rows.every((r) => r.groupId === null)).toBe(true);
+	});
 });

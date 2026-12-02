@@ -9,6 +9,7 @@ import { setRecipe } from "#/inventory/recipes";
 import { createWholeSet } from "#/inventory/whole-sets";
 import { deleteProduct } from "#/products/archive";
 import { ProductError, updateProductDetails } from "#/products/details";
+import { renameVariantGroup, setVariantGroups } from "#/products/groups";
 import { pushProductsNow } from "#/stock-push/on-change";
 
 // What staff change about a product on its page. Each calls the same core
@@ -109,3 +110,25 @@ export const convertKits = createServerFn({ method: "POST" })
 export const deleteProductNow = createServerFn({ method: "POST" })
 	.validator(type({ sku: "string > 0" }))
 	.handler(async ({ data }) => deleteProduct(getDb(), data.sku));
+
+// Puts products in a variant group by name, or out of theirs with null
+// (src/products/groups.ts). Returns each one's before, for undo.
+export const setVariantGroupsNow = createServerFn({ method: "POST" })
+	.validator(
+		type({
+			changes: type({
+				productId: "number.integer > 0",
+				group: "string | null",
+				"variantName?": "string | null",
+			})
+				.array()
+				.atLeastLength(1),
+		}),
+	)
+	.handler(async ({ data }) => setVariantGroups(getDb(), data.changes));
+
+export const renameVariantGroupNow = createServerFn({ method: "POST" })
+	.validator(type({ groupId: "number.integer > 0", name: "string > 0" }))
+	.handler(async ({ data }) =>
+		renameVariantGroup(getDb(), data.groupId, data.name),
+	);

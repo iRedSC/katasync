@@ -2,6 +2,7 @@ import { and, eq, ne } from "drizzle-orm";
 import type { Db } from "#/db/client";
 import { products } from "#/db/schema";
 import { setCost } from "#/inventory/valuation";
+import { assertLabelFree } from "./groups";
 
 // A product's own details: what it's called, how it scans, what one costs,
 // and how it ships. Sizes come in inches and ounces, like the box tools, and
@@ -67,6 +68,8 @@ export async function updateProductDetails(
 		throw new ProductError(
 			"Only a product in a group has a variant name; this one isn't in one",
 		);
+	if (variantName && product.groupId !== null)
+		await assertLabelFree(db, product.groupId, productId, variantName);
 	const barcode = text(details.barcode);
 	if (barcode) {
 		const [taken] = await db

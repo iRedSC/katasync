@@ -26,6 +26,7 @@ import {
 import { ListingsCard } from "#/components/product-page/listings-card";
 import { limits, PartsCard } from "#/components/product-page/parts-card";
 import { StockTable } from "#/components/product-page/stock-table";
+import { VariantsCard } from "#/components/product-page/variants-card";
 import { DetailSkeleton, FieldsCard, ListCard } from "#/components/skeleton";
 import { StockPosition } from "#/components/stock-position";
 import { StockRangeForm } from "#/components/stock-range-form";
@@ -37,7 +38,6 @@ import type { StockRange } from "#/inventory/stock-range";
 import { formatCount } from "#/lib/format";
 import { useHotkeys } from "#/lib/hotkeys";
 import { optimistic } from "#/lib/optimism";
-import { cn } from "#/lib/utils";
 import {
 	getDefaultRange,
 	getProductDetail,
@@ -375,27 +375,7 @@ function ProductPage() {
 						/>
 					)}
 
-					{d.group && d.variants.length > 1 && (
-						<Card title="Variants">
-							<div className="flex flex-wrap gap-1.5">
-								{d.variants.map((v) => (
-									<Link
-										key={v.sku}
-										to="/products/$sku"
-										params={{ sku: v.sku }}
-										className={cn(
-											"rounded-lg px-2 py-0.5 font-medium",
-											v.sku === p.sku
-												? "bg-primary text-primary-foreground"
-												: "bg-surface hover:bg-surface-strong",
-										)}
-									>
-										{v.variantName ?? v.sku}
-									</Link>
-								))}
-							</div>
-						</Card>
-					)}
+					<VariantsCard d={d} />
 
 					{d.usedIn.length > 0 && (
 						<Card

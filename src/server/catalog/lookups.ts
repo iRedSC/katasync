@@ -2,7 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { type } from "arktype";
 import { sql } from "drizzle-orm";
 import { getDb } from "#/db/client";
-import { locations, products, stores } from "#/db/schema";
+import { locations, productGroups, products, stores } from "#/db/schema";
 import { setPosLocation } from "#/inventory/locations";
 import { carried } from "#/products/archive";
 import { isPart } from "#/products/parts";
@@ -25,6 +25,21 @@ export const listProductIndex = createServerFn({ method: "GET" }).handler(
 			.from(products)
 			.where(carried)
 			.orderBy(products.sku),
+);
+
+// Every variant group with how many products it has, for picking one.
+export const listVariantGroups = createServerFn({ method: "GET" }).handler(
+	async () =>
+		getDb()
+			.select({
+				id: productGroups.id,
+				name: productGroups.name,
+				members: sql<number>`count(${products.id})::int`,
+			})
+			.from(productGroups)
+			.innerJoin(products, sql`${products.groupId} = ${productGroups.id}`)
+			.groupBy(productGroups.id)
+			.orderBy(productGroups.name),
 );
 
 export const listLocations = createServerFn({ method: "GET" }).handler(

@@ -93,10 +93,14 @@ export const getProductDetail = createServerFn({ method: "GET" })
 				: null,
 			product.groupId
 				? db
-						.select({ sku: products.sku, variantName: products.variantName })
+						.select({
+							id: products.id,
+							sku: products.sku,
+							variantName: products.variantName,
+						})
 						.from(products)
 						.where(eq(products.groupId, product.groupId))
-						.orderBy(products.variantName)
+						.orderBy(products.variantName, products.sku)
 				: [],
 			db
 				.select({
