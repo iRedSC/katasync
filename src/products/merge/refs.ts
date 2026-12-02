@@ -26,13 +26,20 @@ import {
 // merge-coverage.test.ts fails when a column naming a product is added
 // without saying here what a merge does with it.
 
-type Ref = { table: PgTable; column: PgColumn; key: PgColumn[] };
+// `amount` is the quantity a row adds to the target's when both have one.
+type Ref = {
+	table: PgTable;
+	column: PgColumn;
+	key: PgColumn[];
+	amount?: PgColumn;
+};
 
-const ref = (table: PgTable, column: PgColumn, key: PgColumn[]): Ref => ({
-	table,
-	column,
-	key,
-});
+const ref = (
+	table: PgTable,
+	column: PgColumn,
+	key: PgColumn[],
+	amount?: PgColumn,
+): Ref => ({ table, column, key, amount });
 
 export const refs = {
 	"listings.product_id": ref(listings, listings.productId, [listings.id]),
@@ -51,9 +58,12 @@ export const refs = {
 	"repair_tools.product_id": ref(repairTools, repairTools.productId, [
 		repairTools.id,
 	]),
-	"repair_parts.product_id": ref(repairParts, repairParts.productId, [
-		repairParts.id,
-	]),
+	"repair_parts.product_id": ref(
+		repairParts,
+		repairParts.productId,
+		[repairParts.id],
+		repairParts.quantity,
+	),
 	"products.refurbished_from_id": ref(products, products.refurbishedFromId, [
 		products.id,
 	]),
@@ -70,10 +80,14 @@ export const refs = {
 		productComponents,
 		productComponents.componentProductId,
 		[productComponents.parentProductId],
+		productComponents.quantity,
 	),
-	"transfer_lines.product_id": ref(transferLines, transferLines.productId, [
-		transferLines.id,
-	]),
+	"transfer_lines.product_id": ref(
+		transferLines,
+		transferLines.productId,
+		[transferLines.id],
+		transferLines.quantity,
+	),
 	"shelf_targets.product_id": ref(shelfTargets, shelfTargets.productId, [
 		shelfTargets.locationId,
 	]),
@@ -96,6 +110,7 @@ export const refs = {
 		purchaseOrderLines,
 		purchaseOrderLines.productId,
 		[purchaseOrderLines.id],
+		purchaseOrderLines.quantity,
 	),
 	"purchase_order_amendments.product_id": ref(
 		purchaseOrderAmendments,
@@ -106,6 +121,7 @@ export const refs = {
 		purchaseOrderSentSets,
 		purchaseOrderSentSets.setProductId,
 		[purchaseOrderSentSets.purchaseOrderId],
+		purchaseOrderSentSets.sets,
 	),
 	"purchase_order_moved_parts.set_product_id": ref(
 		purchaseOrderSkippedParts,
