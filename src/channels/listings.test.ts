@@ -94,16 +94,19 @@ describe("syncListings", () => {
 		expect(after.productId).toBe(wrench);
 	});
 
-	test("unmaps a listing whose SKU changed on the channel", async () => {
+	test("keeps a listing whose SKU changed on the channel, waiting on it", async () => {
 		const wrench = await createProduct(db, "WRENCH", "simple");
 		await syncListings(db, shopify, [listing("111", { externalSku: "A" })]);
 		const { id } = await getListing(shopify, "111");
 		await mapListing(db, id, wrench);
 
 		await syncListings(db, shopify, [listing("111", { externalSku: "A" })]);
-		expect((await getListing(shopify, "111")).productId).toBe(wrench);
+		expect((await getListing(shopify, "111")).skuChangedAt).toBeNull();
 		await syncListings(db, shopify, [listing("111", { externalSku: "B" })]);
-		expect((await getListing(shopify, "111")).productId).toBeNull();
+		const after = await getListing(shopify, "111");
+		expect(after.productId).toBe(wrench);
+		expect(after.skuChangedFrom).toBe("A");
+		expect(after.skuChangedAt).not.toBeNull();
 	});
 
 	test("only Amazon listings can be FBA", async () => {

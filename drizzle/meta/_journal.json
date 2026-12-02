@@ -1352,6 +1352,13 @@
       "when": 1796241775323,
       "tag": "0192_product_refresh",
       "breakpoints": true
+    },
+    {
+      "idx": 193,
+      "version": "7",
+      "when": 1796241802977,
+      "tag": "0193_listing_sku_changes",
+      "breakpoints": true
     }
   ]
 }

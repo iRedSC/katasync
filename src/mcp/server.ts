@@ -60,6 +60,7 @@ export const READ_TOOLS = new Set([
 	"match_invoice",
 	"po_payables",
 	"unmatched_listings",
+	"listing_sku_changes",
 	"suggest_matches",
 	"refill_suggestions",
 	"get_transfer",

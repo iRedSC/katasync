@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { listSkuChanges } from "#/channels/sku-changes";
 import { listUnmatched, suggestProducts } from "#/channels/unmatched";
 import type { Db } from "#/db/client";
 import { type CheckTarget, runCheck } from "#/diagnostics/checks";
@@ -335,6 +336,34 @@ export function registerReadTools(server: McpServer, db: Db) {
 					})),
 			);
 		},
+	);
+
+	server.registerTool(
+		"listing_sku_changes",
+		{
+			description:
+				"Matched listings whose channel SKU changed to one that doesn't name their product, oldest first, each waiting for resolve_listing_sku_change. Meanwhile it keeps its product: its orders take that product's stock, stock push keeps setting its quantity, and no sync remaps it or makes a product from it. Gives listing_id, store, title, from and to SKUs, since, the product it sells, and owner: another product the new SKU already names (as SKU or alias), usually the answer (move there). A change back to the old SKU, or to one naming its product, settles itself.",
+			annotations: READ,
+		},
+		async () =>
+			json(
+				(await listSkuChanges(db)).map((c) => ({
+					listing_id: c.listingId,
+					store: c.store,
+					title: c.title,
+					from: c.from,
+					to: c.to,
+					since: c.since,
+					product: c.product.sku,
+					owner: c.owner && {
+						sku: c.owner.sku,
+						name: c.owner.variantName
+							? `${c.owner.name} (${c.owner.variantName})`
+							: c.owner.name,
+						...(c.owner.archived ? { archived: true } : {}),
+					},
+				})),
+			),
 	);
 
 	server.registerTool(

@@ -7,6 +7,11 @@ import {
 	unlinkListings,
 } from "#/channels/listing-edits";
 import { setPrimaryStore } from "#/channels/primary-store";
+import {
+	resolveSkuChange,
+	type SkuDecision,
+	SPLIT_COPIES,
+} from "#/channels/sku-changes";
 import type { Db } from "#/db/client";
 import { stores } from "#/db/schema";
 import { json, WRITE } from "./tool-shapes";
@@ -40,6 +45,52 @@ export function registerListingTools(server: McpServer, db: Db) {
 		},
 		async ({ listing_ids, sku }) =>
 			json(await relinkListings(db, listing_ids, sku)),
+	);
+
+	server.registerTool(
+		"resolve_listing_sku_change",
+		{
+			description:
+				"Settles one listing's SKU change from listing_sku_changes. action: rename (its product takes the new SKU, as rename_product_sku), move (to the product with sku, e.g. the owner), split (a new product with the new SKU, named name or the listing's title, taking what copy lists from the product it sold: catalog, group, cost, suppliers (terms, not part numbers), size (weight and box); never its image or barcode, and the next sync gives it the listing's photo), or keep (same product: the new SKU becomes its alias). Refused when the listing's SKU is no longer to. Past orders keep the stock they took. Undo: rename_product_sku back, or relink_listings back; neither puts the change back on the list.",
+			inputSchema: {
+				listing_id: z.number().int().positive(),
+				to: z.string().describe("The new SKU, as listing_sku_changes gave it"),
+				action: z.enum(["rename", "move", "split", "keep"]),
+				sku: z.string().optional().describe("For move: the product it sells"),
+				name: z.string().optional().describe("For split"),
+				copy: z
+					.array(z.enum(SPLIT_COPIES))
+					.default([...SPLIT_COPIES])
+					.describe("For split"),
+			},
+			annotations: WRITE,
+		},
+		async ({ listing_id, to, action, sku, name, copy }) => {
+			if ((action === "move") !== (sku !== undefined))
+				throw new Error("sku is for move, and move needs it");
+			if (name !== undefined && action !== "split")
+				throw new Error("name is for split");
+			const decision: SkuDecision =
+				action === "move"
+					? { action, sku: sku ?? "" }
+					: action === "split"
+						? { action, name, copy }
+						: { action };
+			const done = await resolveSkuChange(db, listing_id, to, decision);
+			const { outcome } = done;
+			return json({
+				listing_id,
+				title: done.title,
+				was: done.productSku,
+				...(outcome.action === "rename"
+					? { renamed_to: outcome.rename.sku }
+					: outcome.action === "keep"
+						? { alias_added: outcome.alias }
+						: outcome.action === "move"
+							? { moved_to: outcome.sku }
+							: { created: outcome.sku, copied: outcome.copied }),
+			});
+		},
 	);
 
 	server.registerTool(

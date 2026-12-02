@@ -153,6 +153,14 @@ export async function refreshFromSumtracker(
 
 		const existing = await tx.select().from(products);
 		const bySku = new Map(existing.map((p) => [p.sku, p]));
+		// A product renamed here keeps its old SKU as an alias; the export,
+		// which still has the old one, refreshes it rather than adding it
+		// again, and never renames it back.
+		const byId = new Map(existing.map((p) => [p.id, p]));
+		for (const a of await tx.select().from(productAliases)) {
+			const owner = byId.get(a.productId);
+			if (owner && !bySku.has(a.alias)) bySku.set(a.alias, owner);
+		}
 		const barcodeOwner = new Map(
 			existing.flatMap((p) => (p.barcode ? [[p.barcode, p.sku]] : [])),
 		);
@@ -162,8 +170,9 @@ export async function refreshFromSumtracker(
 		for (const { groupName, ...p } of plan.products) {
 			const groupId = groupName === null ? null : groupIds.get(groupName);
 			// A barcode another product already has stays where it is.
+			const ours = bySku.get(p.sku)?.sku ?? p.sku;
 			const barcode =
-				p.barcode && (barcodeOwner.get(p.barcode) ?? p.sku) === p.sku
+				p.barcode && (barcodeOwner.get(p.barcode) ?? ours) === ours
 					? p.barcode
 					: null;
 			if (p.barcode && !barcode)
@@ -200,7 +209,7 @@ export async function refreshFromSumtracker(
 				Object.entries(next).some(([k, v]) => was[k as keyof typeof was] !== v)
 			) {
 				await tx.update(products).set(next).where(eq(products.id, was.id));
-				if (barcode) barcodeOwner.set(barcode, p.sku);
+				if (barcode) barcodeOwner.set(barcode, was.sku);
 				updated++;
 			}
 		}
@@ -210,6 +219,7 @@ export async function refreshFromSumtracker(
 				await tx.select({ id: products.id, sku: products.sku }).from(products)
 			).map((p) => [p.sku, p.id]),
 		);
+		for (const [sku, p] of bySku) if (!ids.has(sku)) ids.set(sku, p.id);
 		const idOf = (sku: string) => {
 			const id = ids.get(sku);
 			if (id === undefined) throw new Error(`No product ${sku}`);
@@ -237,7 +247,7 @@ export async function refreshFromSumtracker(
 				await tx
 					.update(products)
 					.set({ closeAt: s.closeAt })
-					.where(eq(products.sku, s.sku));
+					.where(eq(products.id, idOf(s.sku)));
 		}
 
 		// What could be sold at the export: what's on the shelf less what's
@@ -313,12 +323,12 @@ export async function refreshFromSumtracker(
 			.filter((id) => !unlimitedSet.has(id));
 		await requestCounts(tx, { productIds: toCount, locationId: location });
 
-		const planned = new Set(plan.products.map((p) => p.sku));
+		const planned = new Set(plan.products.map((p) => idOf(p.sku)));
 
 		return {
 			updated,
 			added,
-			untouched: existing.filter((p) => !planned.has(p.sku)).map((p) => p.sku),
+			untouched: existing.filter((p) => !planned.has(p.id)).map((p) => p.sku),
 			openingStock: plan.openingStock.length,
 			salesRetaken,
 			problems,

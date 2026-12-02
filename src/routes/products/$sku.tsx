@@ -21,6 +21,7 @@ import { CostHistory } from "#/components/product-page/cost-history";
 import {
 	DetailsCard,
 	NameField,
+	SkuField,
 	VariantField,
 } from "#/components/product-page/details-card";
 import { ListingsCard } from "#/components/product-page/listings-card";
@@ -266,7 +267,7 @@ function ProductPage() {
 								</p>
 								<VariantField p={p} />
 								<p className="flex items-center gap-2 text-muted-foreground">
-									{p.sku}
+									<SkuField p={p} />
 									<SetsChip sets={d.sets} />
 								</p>
 								{d.abc && (
