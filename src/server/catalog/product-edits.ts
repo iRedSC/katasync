@@ -5,6 +5,7 @@ import { getDb } from "#/db/client";
 import { locations } from "#/db/schema";
 import { assembleKits, disassembleKits, LedgerError } from "#/inventory/ledger";
 import { isOurs } from "#/inventory/locations";
+import { moveToProduct } from "#/inventory/product-moves";
 import { setRecipe } from "#/inventory/recipes";
 import { createWholeSet } from "#/inventory/whole-sets";
 import { deleteProduct } from "#/products/archive";
@@ -132,3 +133,21 @@ export const renameVariantGroupNow = createServerFn({ method: "POST" })
 	.handler(async ({ data }) =>
 		renameVariantGroup(getDb(), data.groupId, data.name),
 	);
+
+// Moves units booked under this product to the one they really are, on one
+// of our shelves (src/inventory/product-moves.ts). Returns the batch, for
+// undo.
+export const moveToProductNow = createServerFn({ method: "POST" })
+	.validator(
+		type({
+			fromProductId: "number.integer > 0",
+			toProductId: "number.integer > 0",
+			locationId: "number.integer > 0",
+			quantity: "number.integer > 0",
+			reason: "string > 0",
+		}),
+	)
+	.handler(async ({ data }) => {
+		const { batchId } = await moveToProduct(getDb(), data);
+		return { batchId };
+	});
