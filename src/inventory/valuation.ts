@@ -24,6 +24,10 @@ export type CostLine = {
 	value: number | null;
 	purchaseOrderLineId?: number | null;
 	note?: string;
+	// Value alone (units 0): the part on the shelf, and what one item cost
+	// when there's no average yet (applyCost).
+	share?: number;
+	perItem?: number | null;
 };
 
 const r4 = (n: number) => Math.round(n * 10_000) / 10_000;

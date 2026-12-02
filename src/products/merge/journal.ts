@@ -116,8 +116,9 @@ export function inserted(j: Journal, name: RefName, keys: Key[]) {
 	if (keys.length > 0) j.steps.push({ kind: "inserted", ref: name, keys });
 }
 
-// Puts dropped rows back exactly, ids and all. One whose place was taken
-// since is left out and returned.
+// Puts dropped rows back exactly, ids and all. One that can't come back
+// now (its place was taken, or what it hangs off is gone) is left out and
+// counted, each in its own savepoint so the rest still do.
 export async function restoreRows(
 	tx: Db,
 	name: RefName,
@@ -126,12 +127,30 @@ export async function restoreRows(
 	const { table } = refOf(name);
 	let missed = 0;
 	for (const row of rows) {
-		const { rows: back } = (await tx.execute(
-			sql`insert into ${table} overriding system value select * from jsonb_populate_record(null::${table}, ${JSON.stringify(row)}::jsonb) on conflict do nothing returning 1 as one`,
-		)) as unknown as { rows: unknown[] };
-		if (back.length === 0) missed++;
+		const back = await tx
+			.transaction(async (sp) => {
+				const { rows } = (await sp.execute(
+					sql`insert into ${table} overriding system value select * from jsonb_populate_record(null::${table}, ${JSON.stringify(row)}::jsonb) on conflict do nothing returning 1 as one`,
+				)) as unknown as { rows: unknown[] };
+				return rows.length > 0;
+			})
+			.catch((error: unknown) => {
+				if (violates(error)) return false;
+				throw error;
+			});
+		if (!back) missed++;
 	}
 	return missed;
 }
+
+// A row breaking a key, unique index, or check: Postgres's integrity
+// constraint errors, which drizzle wraps.
+const violates = (error: unknown): boolean => {
+	if (typeof error !== "object" || error === null) return false;
+	const code = (error as { code?: unknown }).code;
+	if (typeof code === "string" && code.startsWith("23")) return true;
+	const cause = (error as { cause?: unknown }).cause;
+	return cause !== undefined && cause !== error && violates(cause);
+};
 
 export { propOf };

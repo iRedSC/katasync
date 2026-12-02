@@ -1,5 +1,6 @@
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import { lockListings } from "#/channels/listing-claims";
+import { settleNamedSkuChanges } from "#/channels/listing-sku";
 import type { Db } from "#/db/client";
 import { repairParts } from "#/db/repair-schema";
 import {
@@ -11,7 +12,7 @@ import {
 	transferLines,
 } from "#/db/schema";
 import type { Product } from "./checks";
-import { addTo, drop, type Journal, relink } from "./journal";
+import { addTo, count, drop, type Journal, relink } from "./journal";
 import { movePurchasing } from "./purchasing";
 
 // Everything that names the source and can name the target instead. Where
@@ -72,6 +73,30 @@ export async function moveRows(
 	await moveTransferLines(tx, j, source, target);
 	await moveShelfTargets(tx, j, source, target);
 	await movePurchasing(tx, j, source, target);
+}
+
+// The target's listings waiting on a SKU decision whose SKU names it now,
+// through the source's SKU become its alias or a listing moved over, stop
+// waiting, as after a rename. Run once the alias exists. Journaled as they
+// were, so undoing puts the wait back.
+export async function settleListings(tx: Db, j: Journal, target: Product) {
+	const waiting = await tx
+		.select({
+			id: listings.id,
+			externalSku: listings.externalSku,
+			skuChangedAt: sql<string>`${listings.skuChangedAt}::text`,
+			skuChangedFrom: listings.skuChangedFrom,
+		})
+		.from(listings)
+		.where(
+			and(eq(listings.productId, target.id), isNotNull(listings.skuChangedAt)),
+		);
+	if (waiting.length === 0) return;
+	const settled = new Set(await settleNamedSkuChanges(tx, [target.id]));
+	const rows = waiting.filter((l) => settled.has(l.id));
+	if (rows.length === 0) return;
+	j.steps.push({ kind: "settled", listings: rows });
+	count(j, "SKU changes settled", rows.length);
 }
 
 async function moveRepairParts(

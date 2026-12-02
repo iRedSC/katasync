@@ -200,6 +200,15 @@ function Preview({ preview: m }: { preview: MergeResult }) {
 					{formatMoney(m.cost.after)}
 				</p>
 			)}
+			{m.cost.sold !== 0 && (
+				<p className="tabular-nums">
+					{formatMoney(m.cost.sold)}
+					<span className="text-muted-foreground">
+						{" "}
+						on goods sold from oversold shelves
+					</span>
+				</p>
+			)}
 			{m.filled.length > 0 && (
 				<p>
 					<span className="text-muted-foreground">Fills in </span>

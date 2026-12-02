@@ -330,7 +330,7 @@ export function registerProductTools(server: McpServer, db: Db) {
 		"merge_products",
 		{
 			description:
-				"Merges source into target, e.g. a duplicate SKU, or an empty product a sync made from a listing whose SKU was fixed. Everything the source has moves to the target: listings, orders, POs, supplier terms, aliases, transfers, repairs, refurbs, its place in kits and tool sets. Its stock adds to the target's, shelf by shelf, at its average cost. The target's blank details (catalog, barcode, weight, size, variant group, stock range) are filled from it. Where both have something there can be only one of, quantities add up and settings keep the target's, the source's listed in conflicts as dropped. The source is archived pointing at the target, and its SKU becomes the target's alias, so old orders and imports find the target. Refused, saying why, for different kinds, kits or tool sets with different parts, refurbished one-offs, whole sets, stock promised to orders or in transit, or a sent PO with both. dry_run true changes nothing and returns exactly what applying would: show it to the user before applying. unmerge_products undoes it.",
+				"Merges source into target, e.g. a duplicate SKU, or an empty product a sync made from a listing whose SKU was fixed. Everything the source has moves to the target: listings, orders, POs, supplier terms, aliases, transfers, repairs, refurbs, its place in kits and tool sets. Its stock adds to the target's, shelf by shelf, at its average cost; units meeting an oversold shelf were sold already, so their cost difference goes on goods sold (cost.sold). The target's blank details (catalog, barcode, weight, size, variant group, stock range) are filled from it. Where both have something there can be only one of, quantities add up and settings keep the target's, the source's listed in conflicts as dropped. The source is archived pointing at the target, and its SKU becomes the target's alias, so old orders and imports find the target. Refused, saying why, for different kinds, kits or tool sets with different parts, refurbished one-offs, whole sets, stock promised to orders or in transit, or a sent PO with both. dry_run true saves nothing and returns exactly what applying would: show it to the user before applying. unmerge_products undoes it.",
 			inputSchema: {
 				source: z.string().describe("SKU that goes away"),
 				target: z.string().describe("SKU that stays"),
@@ -358,7 +358,7 @@ export function registerProductTools(server: McpServer, db: Db) {
 		"unmerge_products",
 		{
 			description:
-				"Undoes merge_products: what moved goes back, what was dropped comes back, quantities added come off, and the source gets its SKU, details, and stock back. Anything changed since stays as it is now and is listed in problems. A target merged on since must be unmerged first.",
+				"Undoes merge_products: what moved goes back, what was dropped comes back, quantities added come off, and the source gets its SKU, details, and stock back. Stock goes back only as far as the target still has it free (not sold or promised since); its shortfalls stay with the target. Anything changed or taken since (a SKU, barcode, variant label, terms with new bulk prices) stays as it is now and is listed in problems. A target merged on since must be unmerged first.",
 			inputSchema: {
 				sku: z.string().describe("The source's SKU, as it was before merging"),
 			},

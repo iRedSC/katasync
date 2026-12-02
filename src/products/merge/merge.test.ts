@@ -87,13 +87,63 @@ describe("merging a product into another", () => {
 			{ location: "Retail", source: 2, target: 0, after: 2 },
 			{ location: "Warehouse", source: 3, target: 5, after: 8 },
 		]);
-		expect(done.cost).toEqual({ source: 4, target: 2, after: 3 });
+		expect(done.cost).toEqual({ source: 4, target: 2, after: 3, sold: 0 });
 		expect((await w.productOf(w.target.id)).unitCost).toBe(3);
 		const reasons = await db
 			.selectDistinct({ reason: schema.movements.reason })
 			.from(schema.movements)
 			.where(eq(schema.movements.reference, "merge:CA-D200:CAN-D200"));
 		expect(reasons).toEqual([{ reason: "merge" }]);
+	});
+
+	test("units meeting an oversold shelf were sold already: their value is neither lost nor counted twice", async () => {
+		await w.receive(w.target.id, w.warehouse, 5, 2);
+		// Five went out of Retail at the target's $2 with none there.
+		await w.stock(w.target.id, w.retail, -5);
+		await w.receive(w.source.id, w.retail, 5, 4);
+		const merged = async () =>
+			(
+				(await db.execute(
+					sql`select sum(sold_value)::float as sold from cost_entries where kind = 'merge'`,
+				)) as unknown as { rows: { sold: number }[] }
+			).rows[0].sold;
+
+		const done = await merge();
+
+		expect(await w.onHand(w.target.id, w.warehouse)).toBe(5);
+		expect(await w.onHand(w.target.id, w.retail)).toBe(0);
+		// $30 paid: the 5 left at $2 ($10), the 5 sold at $2 ($10), and the
+		// $2 more each of those cost, on what's sold ($10).
+		expect((await w.productOf(w.target.id)).unitCost).toBe(2);
+		expect(await merged()).toBe(10);
+		expect(done.cost).toEqual({ source: 4, target: 2, after: 2, sold: 10 });
+	});
+
+	test("an oversold target with no cost yet takes the source's as its first", async () => {
+		await w.stock(w.target.id, w.retail, -5);
+		await w.receive(w.source.id, w.retail, 5, 4);
+
+		const done = await merge();
+
+		expect((await w.productOf(w.target.id)).unitCost).toBe(4);
+		expect(done.cost).toEqual({ source: 4, target: null, after: 4, sold: 0 });
+	});
+
+	test("the source's oversold shelf takes the target's units, sold at the source's average", async () => {
+		await w.receive(w.target.id, w.warehouse, 5, 2);
+		await w.receive(w.source.id, w.retail, 2, 4);
+		await w.stock(w.source.id, w.warehouse, -3);
+
+		const done = await merge();
+
+		expect(await w.onHand(w.target.id, w.warehouse)).toBe(2);
+		expect(await w.onHand(w.target.id, w.retail)).toBe(2);
+		// $18 paid (5 at $2, 2 at $4): the 4 left at the blended average, the
+		// 3 the source sold at its $4, and what those 3 really cost less
+		// that, on what's sold.
+		const avg = (await w.productOf(w.target.id)).unitCost ?? 0;
+		expect(avg).toBeCloseTo(18 / 7, 3);
+		expect(4 * avg + 3 * 4 + done.cost.sold).toBeCloseTo(18, 2);
 	});
 
 	test("a dry run reports exactly what applying does, and writes nothing", async () => {
@@ -116,6 +166,8 @@ describe("merging a product into another", () => {
 
 		const preview = await merge(true);
 
+		// Ids it drew stay used, as any rolled-back insert's do; what it
+		// would have saved isn't there.
 		expect(await counts()).toEqual(before);
 		expect(preview.mergeId).toBeNull();
 		const applied = await merge(false);
@@ -226,6 +278,81 @@ describe("merging a product into another", () => {
 			"variant group",
 			"barcode",
 		]);
+	});
+
+	test("a photo taken off the target by hand stays off; one filled in keeps being chosen by hand", async () => {
+		await db
+			.update(schema.products)
+			.set({ imageUrl: "https://example.com/a.jpg", imageByHand: true })
+			.where(eq(schema.products.id, w.source.id));
+		await db
+			.update(schema.products)
+			.set({ imageByHand: true })
+			.where(eq(schema.products.id, w.target.id));
+
+		const kept = await merge();
+
+		expect(await w.productOf(w.target.id)).toMatchObject({
+			imageUrl: null,
+			imageByHand: true,
+		});
+		expect(kept.filled.map((f) => f.field)).not.toContain("image");
+		await undoMerge(db, kept.mergeId ?? 0);
+		await db
+			.update(schema.products)
+			.set({ imageByHand: false })
+			.where(eq(schema.products.id, w.target.id));
+
+		const filled = await merge();
+
+		expect(await w.productOf(w.target.id)).toMatchObject({
+			imageUrl: "https://example.com/a.jpg",
+			imageByHand: true,
+		});
+		const undone = await undoMerge(db, filled.mergeId ?? 0);
+		expect(undone.problems).toEqual([]);
+		expect(await w.productOf(w.target.id)).toMatchObject({
+			imageUrl: null,
+			imageByHand: false,
+		});
+	});
+
+	test("listings whose changed SKU names the target now stop waiting, and wait again on undo", async () => {
+		const listing = await w.listing(w.source.id, "CAN-D200");
+		const own = await w.listing(w.target.id, "CA-D200");
+		const changedAt = "2026-11-20 10:00:00.123456+00";
+		for (const [id, from] of [
+			[listing.id, "CA-D200"],
+			[own.id, "CAN-D200-OLD"],
+		] as const)
+			await db
+				.update(schema.listings)
+				.set({
+					skuChangedFrom: from,
+					skuChangedAt: sql`${changedAt}::timestamptz`,
+				})
+				.where(eq(schema.listings.id, id));
+		const waiting = async () =>
+			(
+				(await db.execute(
+					sql`select id, sku_changed_at::text as at, sku_changed_from as from from listings order by id`,
+				)) as unknown as { rows: unknown[] }
+			).rows;
+		const before = await waiting();
+
+		const done = await merge();
+
+		expect(await waiting()).toEqual([
+			{ id: listing.id, at: null, from: null },
+			{ id: own.id, at: null, from: null },
+		]);
+		expect(done.moved).toContainEqual({
+			what: "SKU changes settled",
+			count: 2,
+		});
+		const undone = await undoMerge(db, done.mergeId ?? 0);
+		expect(undone.problems).toEqual([]);
+		expect(await waiting()).toEqual(before);
 	});
 
 	test("in a variant group of its own, the target keeps its slot and the source's goes", async () => {
