@@ -27,6 +27,8 @@ function what(e: Entry) {
 			return `${n} from kits taken apart`;
 		case "undo":
 			return `${n} taken back off`;
+		case "merge":
+			return e.units < 0 ? `${n} merged away` : `${n} merged in`;
 	}
 }
 

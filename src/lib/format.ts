@@ -71,6 +71,7 @@ const reasonLabels: Record<(typeof movementReason.enumValues)[number], string> =
 		assembly_produce: "Assembled",
 		opening_balance: "Opening balance",
 		oversold_reset: "Oversold written off",
+		merge: "Merged",
 	};
 
 export function formatReason(reason: string) {
