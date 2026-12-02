@@ -1,6 +1,10 @@
 import { type } from "arktype";
 import type { ReportedCharge } from "#/orders/charges";
-import { type ChargeFetcher, eachOrder } from "#/orders/cost-refresh";
+import {
+	type ChargeFetcher,
+	eachOrder,
+	type FetchedCharges,
+} from "#/orders/cost-refresh";
 import { shopCipher, tiktokApi } from "../tiktok";
 
 // What TikTok charged on an order, from its settlement statement: fees and
@@ -9,22 +13,36 @@ import { shopCipher, tiktokApi } from "../tiktok";
 // every breakdown has a total; whatever the named entries don't cover is kept
 // as one "other" line, so the charges always add up to TikTok's own totals.
 // TikTok only writes a statement once the order settles, a week or more
-// after delivery; until then there's nothing to report.
+// after delivery. Until then its unsettled list estimates the fees and
+// refunds, but not the label, so an estimate leaves labels pending and
+// katasync's own label figures stand in (the order_profit view).
 
 const amount = "string.numeric.parse";
+const feeTaxBreakdown = type({
+	"fee?": "Record<string, string>",
+	"tax?": "Record<string, string>",
+});
 const sku = type({
 	fee_tax_amount: amount,
-	"fee_tax_breakdown?": {
-		"fee?": "Record<string, string>",
-		"tax?": "Record<string, string>",
-	},
+	"fee_tax_breakdown?": feeTaxBreakdown,
 	"shipping_cost_amount?": amount,
 	"shipping_cost_breakdown?": "Record<string, unknown>",
 	"revenue_breakdown?": "Record<string, string>",
 });
 const statement = type({ "sku_transactions?": sku.array() });
+const estimate = type({
+	order_id: "string",
+	est_fee_tax_amount: amount,
+	"fee_tax_breakdown?": feeTaxBreakdown,
+	"revenue_breakdown?": "Record<string, string>",
+});
+const unsettledPage = type({
+	"transactions?": estimate.array(),
+	"next_page_token?": "string",
+});
 
 export type TiktokSkuTransaction = typeof sku.infer;
+export type TiktokEstimate = typeof estimate.infer;
 
 // The buyer's side of shipping, already on the order as shipping charged.
 const BUYER_SHIPPING = "customer_paid_shipping_fee_amount";
@@ -34,10 +52,30 @@ const REPEATS = new Set([
 	"affiliate_commission_amount_before_pit",
 	"affiliate_commission_deposit",
 	"affiliate_commission_release",
+	// Sales tax the buyer paid and TikTok paid over to the state, which only
+	// estimates list. It nets to nothing and was never ours.
+	"sales_tax_amount",
+	"sales_tax_payment_amount",
+	"sales_tax_refund_amount",
 ]);
+
+// Seller Center's own names, where TikTok's keys read badly as words.
+const NAMES: Record<string, string> = {
+	smart_promotion_fee_amount: "Smart Promotion fee",
+	smart_promotion_fee_tax_amount: "Smart Promotion fee tax",
+	campaign_period_fee_sp_amount: "Smart Promotion campaign period fee",
+	campaign_period_fee_sp_tax_amount: "Smart Promotion campaign period fee tax",
+	campaign_period_fee_cfp_amount: "Co-funded Promotion campaign period fee",
+	campaign_period_fee_cfp_tax_amount:
+		"Co-funded Promotion campaign period fee tax",
+	cofunded_promotion_service_fee_amount: "Co-funded Promotion service fee",
+	tiktok_shop_shipping_incentive_amount: "TikTok Shop shipping incentive",
+};
 
 // "referral_fee_amount" → "Referral fee".
 function words(key: string) {
+	const name = NAMES[key];
+	if (name) return name;
 	const text = key.replace(/_amount$/, "").replaceAll("_", " ");
 	return text.charAt(0).toUpperCase() + text.slice(1);
 }
@@ -117,7 +155,21 @@ export function tiktokCharges(rows: TiktokSkuTransaction[]): ReportedCharge[] {
 	});
 }
 
-export const fetchTiktokCharges: ChargeFetcher = eachOrder(async (order) => {
+// What TikTok estimates on an order it hasn't settled: its fees and refunds,
+// totalled as a statement's are. Labels are left to the statement.
+export function tiktokEstimateCharges(
+	rows: TiktokEstimate[],
+): ReportedCharge[] {
+	return tiktokCharges(
+		rows.map((r) => ({
+			fee_tax_amount: r.est_fee_tax_amount,
+			fee_tax_breakdown: r.fee_tax_breakdown,
+			revenue_breakdown: r.revenue_breakdown,
+		})),
+	);
+}
+
+const settledFigures = eachOrder(async (order) => {
 	const data = statement.assert(
 		await tiktokApi(
 			`/finance/202501/orders/${order.marketplaceId}/statement_transactions`,
@@ -128,3 +180,70 @@ export const fetchTiktokCharges: ChargeFetcher = eachOrder(async (order) => {
 	if (rows.length === 0) return null;
 	return { settled: true, charges: tiktokCharges(rows) };
 });
+
+// Every order TikTok hasn't settled, by its ID. The list can't be filtered
+// by order, and it's short (orders in their last week or two), so it's read
+// whole, a hundred at a time.
+async function unsettledEstimates(): Promise<Map<string, TiktokEstimate[]>> {
+	const byOrder = new Map<string, TiktokEstimate[]>();
+	const cipher = await shopCipher();
+	let token: string | undefined;
+	do {
+		const page = unsettledPage.assert(
+			await tiktokApi("/finance/202507/orders/unsettled", {
+				shop_cipher: cipher,
+				sort_field: "order_create_time",
+				page_size: "100",
+				...(token ? { page_token: token } : {}),
+			}),
+		);
+		const rows = page.transactions ?? [];
+		for (const row of rows) {
+			byOrder.set(row.order_id, [...(byOrder.get(row.order_id) ?? []), row]);
+		}
+		token = rows.length > 0 ? page.next_page_token || undefined : undefined;
+	} while (token);
+	return byOrder;
+}
+
+// The settlement where TikTok has one, otherwise its estimate.
+export const fetchTiktokCharges: ChargeFetcher = async (due) => {
+	const results = await settledFigures(due);
+	const waiting = new Set(
+		results.flatMap((r) =>
+			"report" in r && r.report === null ? [r.orderId] : [],
+		),
+	);
+	if (waiting.size === 0) return results;
+	let estimates: Map<string, TiktokEstimate[]>;
+	try {
+		estimates = await unsettledEstimates();
+	} catch (e) {
+		const error = e instanceof Error ? e.message : String(e);
+		return results.map((r) =>
+			waiting.has(r.orderId) ? { orderId: r.orderId, error } : r,
+		);
+	}
+	const idOf = new Map(due.map((o) => [o.orderId, o.marketplaceId]));
+	return results.map((r): FetchedCharges => {
+		if (!waiting.has(r.orderId)) return r;
+		const rows = estimates.get(idOf.get(r.orderId) ?? "");
+		try {
+			return {
+				orderId: r.orderId,
+				report: rows
+					? {
+							settled: false,
+							labelsPending: true,
+							charges: tiktokEstimateCharges(rows),
+						}
+					: null,
+			};
+		} catch (e) {
+			return {
+				orderId: r.orderId,
+				error: e instanceof Error ? e.message : String(e),
+			};
+		}
+	});
+};

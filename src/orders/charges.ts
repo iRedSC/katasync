@@ -32,8 +32,9 @@ export type CostReport = {
 	// The marketplace says the order needs no label: picked up, or sold in
 	// person.
 	noLabel?: boolean;
-	// Its label figures are a stand-in until it catches up (Shopify's
-	// timeline, before its labels report has the order).
+	// Its label figures are a stand-in, or still to come, until it catches up
+	// (Shopify's timeline before its labels report has the order; TikTok's
+	// estimate before settlement, which has no labels).
 	labelsPending?: boolean;
 	// False when the label figures are only a fallback, with no authoritative
 	// label section behind them. Authoritative label figures already on file are
