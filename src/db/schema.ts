@@ -91,7 +91,9 @@ export const locations = pgTable(
 export const productKind = pgEnum("product_kind", ["simple", "kit", "bundle"]);
 
 // A family of variants, e.g. one flat box in several sizes. Display only:
-// stock, recipes, and listings all work on individual products.
+// stock, recipes, and listings all work on individual products. A group
+// lives while it has a product; the last one leaving deletes it
+// (src/products/groups.ts).
 export const productGroups = pgTable("product_groups", {
 	id: integer().primaryKey().generatedAlwaysAsIdentity(),
 	name: text().notNull().unique(),
@@ -176,6 +178,10 @@ export const products = pgTable(
 	},
 	(t) => [
 		index("products_group_idx").on(t.groupId),
+		// Two variants of one group can't go by the same label, in any capitals.
+		uniqueIndex("products_group_variant_idx")
+			.on(t.groupId, sql`lower(${t.variantName})`)
+			.where(sql`${t.variantName} is not null`),
 		uniqueIndex("products_whole_set_of_idx").on(t.wholeSetOfId),
 		check(
 			"products_whole_set_is_kit",
@@ -272,6 +278,11 @@ export const movementReason = pgEnum("movement_reason", [
 	// Oversold stock written off as a receipt lands, so the shelf restarts
 	// from 0. Always in the receipt's batch.
 	"oversold_reset",
+	// Units booked under the wrong product, moved to the right one on the
+	// same shelf: one of each, in one batch (src/inventory/product-moves.ts).
+	// Not a count, so never a count variance.
+	"product_move_out",
+	"product_move_in",
 ]);
 
 // Append-only. A trigger in the migrations rejects UPDATE and DELETE; fix

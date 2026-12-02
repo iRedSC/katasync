@@ -10,6 +10,11 @@ import {
 	restoreProduct,
 } from "#/products/archive";
 import { ProductError, updateProductDetails } from "#/products/details";
+import {
+	groupNamed,
+	renameVariantGroup,
+	setVariantGroups,
+} from "#/products/groups";
 import { setProductKind } from "#/products/kind";
 import { pushProductsNow } from "#/stock-push/on-change";
 import type { StorePush } from "#/stock-push/push";
@@ -35,7 +40,9 @@ export function registerProductTools(server: McpServer, db: Db) {
 					.string()
 					.nullable()
 					.optional()
-					.describe("Only for products in a group, e.g. 12 x 9 x 2"),
+					.describe(
+						"Only for products in a group, e.g. 12 x 9 x 2; unique in its group",
+					),
 				category: z.string().nullable().optional(),
 				barcode: z.string().nullable().optional(),
 				unit_cost: z.number().min(0).nullable().optional(),
@@ -62,6 +69,63 @@ export function registerProductTools(server: McpServer, db: Db) {
 				}),
 			);
 		},
+	);
+
+	server.registerTool(
+		"set_variant_groups",
+		{
+			description:
+				"Puts products in a variant group by name (any capitals), making the group when none has that name, or takes them out of theirs with group null. Groups are display only: a product's page shows its variants, told apart by variant_name, which no two in a group share. variant_name left out keeps the current one; leaving a group clears it. A group whose last product leaves is deleted. An archived product can't join one. Returns each product's before and after; call again with each before to undo.",
+			inputSchema: {
+				products: z
+					.array(
+						z.object({
+							sku: z.string(),
+							group: z.string().nullable(),
+							variant_name: z.string().nullable().optional(),
+						}),
+					)
+					.min(1),
+			},
+			annotations: { ...WRITE, idempotentHint: true },
+		},
+		async ({ products: wanted }) => {
+			const changes = [];
+			for (const w of wanted)
+				changes.push({
+					productId: (await productBySku(db, w.sku)).id,
+					group: w.group,
+					variantName: w.variant_name,
+				});
+			const results = await setVariantGroups(db, changes);
+			return json(
+				results.map((r) => ({
+					sku: r.sku,
+					before: r.before && {
+						group: r.before.group,
+						variant_name: r.before.variantName,
+					},
+					after: r.after && {
+						group: r.after.group,
+						variant_name: r.after.variantName,
+					},
+				})),
+			);
+		},
+	);
+
+	server.registerTool(
+		"rename_variant_group",
+		{
+			description:
+				"Renames a variant group. Refused when another group has the name. Call again with the names swapped to undo.",
+			inputSchema: { group: z.string(), name: z.string() },
+			annotations: { ...WRITE, idempotentHint: true },
+		},
+		async ({ group, name }) =>
+			json(
+				await renameVariantGroup(db, (await groupNamed(db, group)).id, name),
+			),
 	);
 
 	server.registerTool(

@@ -24,8 +24,10 @@ import {
 	VariantField,
 } from "#/components/product-page/details-card";
 import { ListingsCard } from "#/components/product-page/listings-card";
+import { MoveToProductDialog } from "#/components/product-page/move-to-product-dialog";
 import { limits, PartsCard } from "#/components/product-page/parts-card";
 import { StockTable } from "#/components/product-page/stock-table";
+import { VariantsCard } from "#/components/product-page/variants-card";
 import { DetailSkeleton, FieldsCard, ListCard } from "#/components/skeleton";
 import { StockPosition } from "#/components/stock-position";
 import { StockRangeForm } from "#/components/stock-range-form";
@@ -37,7 +39,6 @@ import type { StockRange } from "#/inventory/stock-range";
 import { formatCount } from "#/lib/format";
 import { useHotkeys } from "#/lib/hotkeys";
 import { optimistic } from "#/lib/optimism";
-import { cn } from "#/lib/utils";
 import {
 	getDefaultRange,
 	getProductDetail,
@@ -143,6 +144,16 @@ const movePatch = (
 		return withShelf(left, to, had(to) + quantity);
 	});
 
+// Units moved off one shelf to another product, which has its own page.
+const takePatch = (productId: number, location: string, quantity: number) =>
+	productData.patch(productId, (d) =>
+		withShelf(
+			d,
+			location,
+			(d.stock.find((s) => s.location === location)?.onHand ?? 0) - quantity,
+		),
+	);
+
 const rangePatch = (productId: number, range: StockRange | null) =>
 	productData.patch(productId, (d) => ({
 		...d,
@@ -191,6 +202,7 @@ function ProductPage() {
 	const goBack = useBack({ to: "/products" });
 	const [counting, setCounting] = useState(false);
 	const [moving, setMoving] = useState(false);
+	const [relabeling, setRelabeling] = useState(false);
 	const canCount = p.kind !== "bundle";
 	const canMove = canCount && d.locations.length > 1;
 	const verdict = getVerdict(d);
@@ -293,6 +305,13 @@ function ProductPage() {
 									)}
 									<button
 										type="button"
+										onClick={() => setRelabeling(true)}
+										className="text-link hover:underline"
+									>
+										Move to SKU
+									</button>
+									<button
+										type="button"
 										onClick={() => setCounting(true)}
 										className="text-link hover:underline"
 									>
@@ -375,27 +394,7 @@ function ProductPage() {
 						/>
 					)}
 
-					{d.group && d.variants.length > 1 && (
-						<Card title="Variants">
-							<div className="flex flex-wrap gap-1.5">
-								{d.variants.map((v) => (
-									<Link
-										key={v.sku}
-										to="/products/$sku"
-										params={{ sku: v.sku }}
-										className={cn(
-											"rounded-lg px-2 py-0.5 font-medium",
-											v.sku === p.sku
-												? "bg-primary text-primary-foreground"
-												: "bg-surface hover:bg-surface-strong",
-										)}
-									>
-										{v.variantName ?? v.sku}
-									</Link>
-								))}
-							</div>
-						</Card>
-					)}
+					<VariantsCard d={d} />
 
 					{d.usedIn.length > 0 && (
 						<Card
@@ -452,6 +451,20 @@ function ProductPage() {
 					patch={({ from, to, quantity }) => ({
 						patch: movePatch(p.id, from, to, quantity),
 						undo: movePatch(p.id, to, from, quantity),
+					})}
+				/>
+			)}
+			{canCount && (
+				<MoveToProductDialog
+					open={relabeling}
+					onOpenChange={setRelabeling}
+					productId={p.id}
+					name={p.variantName ? `${p.name}, ${p.variantName}` : p.name}
+					locations={d.locations}
+					onHandByLocation={new Map(d.stock.map((s) => [s.location, s.onHand]))}
+					patch={({ location, quantity }) => ({
+						patch: takePatch(p.id, location, quantity),
+						undo: takePatch(p.id, location, -quantity),
 					})}
 				/>
 			)}

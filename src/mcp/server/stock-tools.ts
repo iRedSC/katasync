@@ -10,6 +10,7 @@ import {
 	recordCount,
 	requestCounts,
 } from "#/inventory/ledger";
+import { moveToProduct } from "#/inventory/product-moves";
 import { ourLocation, productBySku, productsBySku } from "./lookups";
 import { json, WRITE } from "./tool-shapes";
 
@@ -50,6 +51,38 @@ export function registerStockTools(server: McpServer, db: Db) {
 					.join(": "),
 			});
 			return json({ sku, ...result });
+		},
+	);
+
+	server.registerTool(
+		"move_stock_to_product",
+		{
+			description:
+				"Moves units booked under the wrong product to the right one on the same shelf, e.g. a mislabeled box or a stand-in product a listing made: from_sku goes down and to_sku up, as one change that counts and variances leave out. Each keeps its average cost. Refused when from_sku has fewer there, would give up units promised to orders, or either is a tool set, and when to_sku is archived. Returns a batch_id for undo_stock_change, which reverses both sides.",
+			inputSchema: {
+				from_sku: z.string(),
+				to_sku: z.string(),
+				quantity: z.number().int().positive(),
+				reason: z.string().min(1).describe("e.g. Mislabeled"),
+				location: z
+					.string()
+					.optional()
+					.describe("Needed only when there are several of our locations"),
+			},
+			annotations: WRITE,
+		},
+		async ({ from_sku, to_sku, quantity, reason, location }) => {
+			const [from, to] = await productsBySku(db, [from_sku, to_sku]);
+			return json(
+				await moveToProduct(db, {
+					fromProductId: from.id,
+					toProductId: to.id,
+					locationId: await ourLocation(db, location),
+					quantity,
+					reason,
+					reference: "via Claude",
+				}),
+			);
 		},
 	);
 

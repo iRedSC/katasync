@@ -94,4 +94,49 @@ describe("over MCP", () => {
 		const elsewhere = await tool("counts_due", { location: "Nowhere" });
 		expect(elsewhere.isError).toBe(true);
 	});
+
+	test("moves stock to another product, and one undo puts both back", async () => {
+		const groove = await createProduct(db, "GROOVE", "simple");
+		await tool("record_count", { sku: "BLADE", counted: 5 });
+		const shelf = async (productId: number) =>
+			(
+				await db
+					.select({ onHand: schema.stockLevels.onHand })
+					.from(schema.stockLevels)
+					.where(eq(schema.stockLevels.productId, productId))
+			)[0]?.onHand ?? 0;
+
+		const moved = await tool("move_stock_to_product", {
+			from_sku: "BLADE",
+			to_sku: "GROOVE",
+			quantity: 3,
+			reason: "Mislabeled",
+		});
+		expect(moved.data).toMatchObject({
+			from: { sku: "BLADE", onHand: 2 },
+			to: { sku: "GROOVE", onHand: 3 },
+		});
+		const [line] = await db
+			.select()
+			.from(schema.movements)
+			.where(eq(schema.movements.productId, groove));
+		expect(line).toMatchObject({
+			reason: "product_move_in",
+			reference: "via Claude",
+			note: "Mislabeled: 3 BLADE to GROOVE",
+		});
+
+		const short = await tool("move_stock_to_product", {
+			from_sku: "BLADE",
+			to_sku: "GROOVE",
+			quantity: 3,
+			reason: "Mislabeled",
+		});
+		expect(short).toMatchObject({ isError: true });
+		expect(short.data).toMatch("Warehouse has only 2 × BLADE");
+
+		await tool("undo_stock_change", { batch_id: moved.data.batchId });
+		expect(await shelf(blade)).toBe(5);
+		expect(await shelf(groove)).toBe(0);
+	});
 });
