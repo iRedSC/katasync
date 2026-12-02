@@ -5,13 +5,13 @@ import type { Db } from "#/db/client";
 import { type ChannelOrder, ingestOrder } from "#/orders/ingest";
 import { applyListingsToOrders } from "#/orders/remap";
 import type { OrderTax } from "#/orders/tax";
+import { settleSentByItem } from "./listing-sku-taken";
 import {
 	type ChannelListing,
 	markGoneListings,
 	matchListings,
 	syncListings,
 } from "./listings";
-import { settleSentByItem } from "./listing-sku-taken";
 import { advanceOrderCursor, ensureStore, stockLocations } from "./stores";
 import { rereadUnknownShipped } from "./unknown-shipped";
 
