@@ -2,41 +2,52 @@ import { and, eq, isNotNull, sql } from "drizzle-orm";
 import type { Db } from "#/db/client";
 import { listingSkuPushes, listings } from "#/db/schema";
 import type { EbayItemSkus } from "./ebay";
+import { endsSkuChange, noSkuChange } from "./listing-sku";
 
 // What follows the channel taking a new SKU for a listing, whether its
 // answer came back (listing-sku-push.ts) or was lost and found later.
 
 // The listing here after the channel took the new SKU, keeping its product.
-// Returns the ID of the listing that carries it.
+// A SKU change waiting on it ends if the new SKU ends it, as a sync reading
+// that SKU would end it (endsSkuChange); pushListingSku refuses any other
+// while one waits. Returns the ID of the listing that carries it.
 export async function recordTaken(
 	tx: Db,
 	l: { id: number; storeId: number; externalId: string },
 	sku: string,
 	externalId: string,
 ): Promise<number> {
-	if (externalId === l.externalId) {
-		await tx
-			.update(listings)
-			.set({ externalSku: sku, updatedAt: sql`now()` })
-			.where(eq(listings.id, l.id));
-		return l.id;
-	}
-	// Keyed anew (eBay): the new key takes over what the listing sells; the
-	// old one is gone from the channel but stays, since past orders name it.
 	const [old] = await tx
-		.select()
+		.select({ row: listings, ends: endsSkuChange(sql`${sku}::text`) })
 		.from(listings)
 		.where(eq(listings.id, l.id))
 		.for("update");
+	const waiting = old.ends
+		? noSkuChange
+		: {
+				skuChangedAt: old.row.skuChangedAt,
+				skuChangedFrom: old.row.skuChangedFrom,
+			};
+	if (externalId === l.externalId) {
+		await tx
+			.update(listings)
+			.set({ externalSku: sku, ...waiting, updatedAt: sql`now()` })
+			.where(eq(listings.id, l.id));
+		return l.id;
+	}
+	// Keyed anew (eBay): the new key takes over what the listing sells, and
+	// any change still waiting; the old one is gone from the channel but
+	// stays, since past orders name it.
 	const carried = {
 		externalSku: sku,
-		title: old.title,
-		fulfillment: old.fulfillment,
-		tags: old.tags,
-		productType: old.productType,
-		vendor: old.vendor,
-		status: old.status,
-		productId: old.productId,
+		title: old.row.title,
+		fulfillment: old.row.fulfillment,
+		tags: old.row.tags,
+		productType: old.row.productType,
+		vendor: old.row.vendor,
+		status: old.row.status,
+		productId: old.row.productId,
+		...waiting,
 	};
 	const [moved] = await tx
 		.insert(listings)
@@ -48,7 +59,7 @@ export async function recordTaken(
 		.returning({ id: listings.id });
 	await tx
 		.update(listings)
-		.set({ goneAt: sql`now()`, updatedAt: sql`now()` })
+		.set({ goneAt: sql`now()`, ...noSkuChange, updatedAt: sql`now()` })
 		.where(eq(listings.id, l.id));
 	return moved.id;
 }

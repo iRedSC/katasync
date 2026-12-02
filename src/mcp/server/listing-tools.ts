@@ -164,7 +164,7 @@ export function registerListingTools(server: McpServer, db: Db) {
 		"push_listing_sku",
 		{
 			description:
-				"Changes a listing's SKU on its channel (Shopify, eBay, TikTok; Amazon SKUs can't change), then here once the channel takes it, keeping its product. On eBay a listing is keyed by its SKU, so it comes back with a new listing_id and the old one stays, gone, for its past orders; only a whole item's own SKU can change there. Refused, saying why, if the channel refuses; with no clear answer, resync_listing shows whether it took. Changes the marketplace: ask the user first. Undo by pushing the old SKU.",
+				"Changes a listing's SKU on its channel (Shopify, eBay, TikTok; Amazon SKUs can't change), then here once the channel takes it, keeping its product. On eBay a listing is keyed by its SKU, so it comes back with a new listing_id and the old one stays, gone, for its past orders; only a whole item's own SKU can change there. While its SKU change waits in listing_sku_changes, only its product's SKU or the one it had is taken, which settles the change. Refused, saying why, if the channel refuses; with no clear answer, the next sync or resync_listing shows whether it took. Changes the marketplace: ask the user first. Undo by pushing the old SKU.",
 			inputSchema: { listing_id: listingId, sku: z.string().min(1) },
 			annotations: { ...WRITE, openWorldHint: true },
 		},

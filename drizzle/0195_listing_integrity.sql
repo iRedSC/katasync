@@ -19,10 +19,13 @@ CREATE TABLE "listing_sku_pushes" (
 	"to_sku" text NOT NULL,
 	"to_external_id" text,
 	"item_id" text,
+	"product_id" integer,
 	"state" "listing_sku_push_state" DEFAULT 'sent' NOT NULL,
 	"error" text,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"settled_at" timestamp with time zone,
+	"observed_at" timestamp with time zone,
+	CONSTRAINT "listing_sku_pushes_observed" CHECK ("listing_sku_pushes"."observed_at" is null or "listing_sku_pushes"."state" <> 'sent'),
 	CONSTRAINT "listing_sku_pushes_settled" CHECK (("listing_sku_pushes"."state" = 'sent') = ("listing_sku_pushes"."settled_at" is null)),
 	CONSTRAINT "listing_sku_pushes_refused" CHECK (("listing_sku_pushes"."state" = 'refused') = ("listing_sku_pushes"."error" is not null)),
 	CONSTRAINT "listing_sku_pushes_confirmed" CHECK (("listing_sku_pushes"."state" = 'confirmed') = ("listing_sku_pushes"."to_external_id" is not null))
@@ -32,6 +35,7 @@ ALTER TABLE "listing_check_reviews" ADD CONSTRAINT "listing_check_reviews_listin
 ALTER TABLE "listing_check_reviews" ADD CONSTRAINT "listing_check_reviews_product_id_products_id_fk" FOREIGN KEY ("product_id") REFERENCES "public"."products"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "listing_sku_pushes" ADD CONSTRAINT "listing_sku_pushes_store_id_stores_id_fk" FOREIGN KEY ("store_id") REFERENCES "public"."stores"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "listing_sku_pushes" ADD CONSTRAINT "listing_sku_pushes_listing_id_listings_id_fk" FOREIGN KEY ("listing_id") REFERENCES "public"."listings"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "listing_sku_pushes" ADD CONSTRAINT "listing_sku_pushes_product_id_products_id_fk" FOREIGN KEY ("product_id") REFERENCES "public"."products"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
 CREATE INDEX "listing_sku_pushes_external_idx" ON "listing_sku_pushes" USING btree ("store_id","external_id");--> statement-breakpoint
 GRANT SELECT ON "listing_check_reviews", "listing_sku_pushes" TO katasync_mcp;--> statement-breakpoint
 CREATE TRIGGER listing_check_reviews_audit AFTER INSERT OR UPDATE OR DELETE ON listing_check_reviews

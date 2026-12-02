@@ -6298,6 +6298,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "product_id": {
+          "name": "product_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
         "state": {
           "name": "state",
           "type": "listing_sku_push_state",
@@ -6321,6 +6327,12 @@
         },
         "settled_at": {
           "name": "settled_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "observed_at": {
+          "name": "observed_at",
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
@@ -6375,12 +6387,29 @@
           ],
           "onDelete": "set null",
           "onUpdate": "no action"
+        },
+        "listing_sku_pushes_product_id_products_id_fk": {
+          "name": "listing_sku_pushes_product_id_products_id_fk",
+          "tableFrom": "listing_sku_pushes",
+          "tableTo": "products",
+          "columnsFrom": [
+            "product_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {
+        "listing_sku_pushes_observed": {
+          "name": "listing_sku_pushes_observed",
+          "value": "\"listing_sku_pushes\".\"observed_at\" is null or \"listing_sku_pushes\".\"state\" <> 'sent'"
+        },
         "listing_sku_pushes_settled": {
           "name": "listing_sku_pushes_settled",
           "value": "(\"listing_sku_pushes\".\"state\" = 'sent') = (\"listing_sku_pushes\".\"settled_at\" is null)"

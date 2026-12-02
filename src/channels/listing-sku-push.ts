@@ -1,6 +1,6 @@
-import { and, desc, eq, ne, or, sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import type { Db } from "#/db/client";
-import { listingSkuPushes, listings, stores } from "#/db/schema";
+import { listingSkuPushes, listings, products, stores } from "#/db/schema";
 import type { SyncedChannel } from "#/diagnostics/checks";
 import { errorText } from "#/diagnostics/runs";
 import { LedgerError } from "#/inventory/ledger";
@@ -10,9 +10,10 @@ import {
 	type ListingRemotes,
 	listingRemotes,
 } from "./listing-remote";
+import { endsSkuChange } from "./listing-sku";
 import { recordTaken } from "./listing-sku-taken";
 import { skuChangeBlocked } from "./sku-support";
-import { TiktokError } from "./tiktok";
+import { retryLater, TiktokError } from "./tiktok";
 
 // Changing a listing's SKU on its channel, only when someone asks. Each
 // change is written to listing_sku_pushes before the channel is asked, and
@@ -40,17 +41,12 @@ export type SkuPushed = {
 	now: string;
 };
 
-export async function pushListingSku(
-	db: Db,
-	listingId: number,
-	newSku: string,
-	{
-		remotes = listingRemotes,
-		hold = holdSync,
-	}: { remotes?: ListingRemotes; hold?: ChannelHold } = {},
-): Promise<SkuPushed> {
-	const sku = newSku.trim();
-	if (!sku) throw new LedgerError("A SKU can't be empty");
+// The listing as a push to this SKU finds it, refused here when katasync
+// can't or shouldn't ask its channel. A listing whose SKU change waits for a
+// decision takes only a SKU that ends it (its product's, or the one it had),
+// which settles the change: any other would leave a decision about a SKU the
+// channel no longer shows.
+async function pushable(db: Db, listingId: number, sku: string) {
 	const [l] = await db
 		.select({
 			id: listings.id,
@@ -62,19 +58,55 @@ export async function pushListingSku(
 			title: listings.title,
 			fulfillment: listings.fulfillment,
 			goneAt: listings.goneAt,
+			productId: listings.productId,
+			productSku: products.sku,
+			changedAt: listings.skuChangedAt,
+			changedFrom: listings.skuChangedFrom,
+			ends: endsSkuChange(sql`${sku}::text`),
 		})
 		.from(listings)
 		.innerJoin(stores, eq(stores.id, listings.storeId))
+		.leftJoin(products, eq(products.id, listings.productId))
 		.where(eq(listings.id, listingId));
 	if (!l) throw new LedgerError(`No listing ${listingId}`);
 	const blocked = skuChangeBlocked(l);
 	if (blocked) throw new LedgerError(blocked);
-	const remote = remotes[l.channel].changeSku;
-	if (!remote.can) throw new LedgerError(remote.why);
 	if (l.externalSku === sku)
 		throw new LedgerError(`${l.title} already has SKU ${sku}`);
+	if (l.changedAt && !l.ends) {
+		const ends = [l.productSku, l.changedFrom].filter(Boolean).join(" or ");
+		throw new LedgerError(
+			`${l.title}'s SKU change from ${l.changedFrom ?? "no SKU"} to ${l.externalSku} is waiting for a decision; decide it first, or push ${ends}`,
+		);
+	}
+	return l;
+}
 
-	const pushed = await hold(l.channel, async () => {
+// Whether a failed change certainly didn't happen. Anything else (no
+// answer, a server error, TikTok's "retry later") may have, so it stays
+// sent until a sync reads the listing.
+const refusal = (error: unknown) =>
+	error instanceof ChannelRefusal ||
+	(error instanceof TiktokError && !retryLater(error));
+
+export async function pushListingSku(
+	db: Db,
+	listingId: number,
+	newSku: string,
+	{
+		remotes = listingRemotes,
+		hold = holdSync,
+	}: { remotes?: ListingRemotes; hold?: ChannelHold } = {},
+): Promise<SkuPushed> {
+	const sku = newSku.trim();
+	if (!sku) throw new LedgerError("A SKU can't be empty");
+	const first = await pushable(db, listingId, sku);
+	const remote = remotes[first.channel].changeSku;
+	if (!remote.can) throw new LedgerError(remote.why);
+
+	const pushed = await hold(first.channel, async () => {
+		// Again, now that no sync can change it: one may have while we waited.
+		const l = await pushable(db, listingId, sku);
 		const [change] = await db
 			.insert(listingSkuPushes)
 			.values({
@@ -83,6 +115,7 @@ export async function pushListingSku(
 				externalId: l.externalId,
 				fromSku: l.externalSku,
 				toSku: sku,
+				productId: l.productId,
 			})
 			.returning({ id: listingSkuPushes.id });
 		let taken: { externalId: string };
@@ -94,11 +127,7 @@ export async function pushListingSku(
 					.where(eq(listingSkuPushes.id, change.id));
 			});
 		} catch (error) {
-			// A refusal is final. Anything else (no answer, a server error)
-			// may or may not have changed it, so the change stays sent until
-			// a re-sync of the listing sees which.
-			const refused =
-				error instanceof ChannelRefusal || error instanceof TiktokError;
+			const refused = refusal(error);
 			if (refused)
 				await db
 					.update(listingSkuPushes)
@@ -124,86 +153,18 @@ export async function pushListingSku(
 					settledAt: sql`now()`,
 				})
 				.where(eq(listingSkuPushes.id, change.id));
-			return now;
+			return { listingId: now, was: l.externalSku };
 		});
 	});
 	if (pushed === null)
 		throw new LedgerError(
-			`A sync of ${l.store} is running; try again in a minute`,
+			`A sync of ${first.store} is running; try again in a minute`,
 		);
 	return {
-		listingId: pushed,
-		title: l.title,
-		store: l.store,
-		was: l.externalSku,
+		listingId: pushed.listingId,
+		title: first.title,
+		store: first.store,
+		was: pushed.was,
 		now: sku,
 	};
-}
-
-// Whether the SKU a channel now reports for a listing is the one katasync
-// last set there (sent or confirmed), so a sync seeing it knows the change
-// was ours and the listing still sells the same product. By store and
-// external ID, the listing's key on its channel.
-export async function skuSetByKatasync(
-	db: Db,
-	listing: { storeId: number; externalId: string },
-	reportedSku: string | null,
-): Promise<boolean> {
-	const sku = reportedSku?.trim();
-	if (!sku) return false;
-	const [last] = await db
-		.select({ toSku: listingSkuPushes.toSku })
-		.from(listingSkuPushes)
-		.where(
-			and(
-				eq(listingSkuPushes.storeId, listing.storeId),
-				ne(listingSkuPushes.state, "refused"),
-				or(
-					eq(listingSkuPushes.externalId, listing.externalId),
-					eq(listingSkuPushes.toExternalId, listing.externalId),
-				),
-			),
-		)
-		.orderBy(desc(listingSkuPushes.id))
-		.limit(1);
-	return last?.toSku === sku;
-}
-
-// Settles changes left sent (the channel's answer was lost) once a read of
-// the listing shows whether it took. Returns how many it settled.
-export async function settleSentSkuChanges(
-	db: Db,
-	listing: { storeId: number; externalId: string },
-	reportedSku: string | null,
-) {
-	const sent = await db
-		.select()
-		.from(listingSkuPushes)
-		.where(
-			and(
-				eq(listingSkuPushes.storeId, listing.storeId),
-				eq(listingSkuPushes.externalId, listing.externalId),
-				eq(listingSkuPushes.state, "sent"),
-			),
-		);
-	for (const c of sent) {
-		const took = c.toSku === reportedSku?.trim();
-		await db
-			.update(listingSkuPushes)
-			.set(
-				took
-					? {
-							state: "confirmed",
-							toExternalId: listing.externalId,
-							settledAt: sql`now()`,
-						}
-					: {
-							state: "refused",
-							error: `The channel still shows ${reportedSku ?? "no SKU"}`,
-							settledAt: sql`now()`,
-						},
-			)
-			.where(eq(listingSkuPushes.id, c.id));
-	}
-	return sent.length;
 }

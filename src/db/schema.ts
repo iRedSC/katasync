@@ -811,14 +811,28 @@ export const listingSkuPushes = pgTable(
 		// is asked: eBay keys a listing by its SKU, so a change whose answer
 		// was lost is found again by its item. Null on other channels.
 		itemId: text(),
+		// The product the listing sold when the change was asked: a sync sees
+		// the new SKU as katasync's only while the listing still sells it.
+		productId: integer().references(() => products.id, {
+			onDelete: "set null",
+		}),
 		state: listingSkuPushState().notNull().default("sent"),
 		// The channel's refusal.
 		error: text(),
 		createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
 		settledAt: timestamp({ withTimezone: true }),
+		// When a sync first read the listing after the change. From then on
+		// what the channel shows is the channel's own, so the change can't
+		// pass for a later edit made there to the same SKU. A sent change is
+		// settled by that read.
+		observedAt: timestamp({ withTimezone: true }),
 	},
 	(t) => [
 		index("listing_sku_pushes_external_idx").on(t.storeId, t.externalId),
+		check(
+			"listing_sku_pushes_observed",
+			sql`${t.observedAt} is null or ${t.state} <> 'sent'`,
+		),
 		check(
 			"listing_sku_pushes_settled",
 			sql`(${t.state} = 'sent') = (${t.settledAt} is null)`,
