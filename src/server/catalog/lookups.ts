@@ -4,27 +4,10 @@ import { sql } from "drizzle-orm";
 import { getDb } from "#/db/client";
 import { locations, productGroups, products, stores } from "#/db/schema";
 import { setPosLocation } from "#/inventory/locations";
-import { carried } from "#/products/archive";
-import { isPart } from "#/products/parts";
+import { productIndex } from "#/products/product-index";
 
 export const listProductIndex = createServerFn({ method: "GET" }).handler(
-	async () =>
-		getDb()
-			.select({
-				id: products.id,
-				sku: products.sku,
-				name: products.name,
-				kind: products.kind,
-				variantName: products.variantName,
-				imageUrl: products.imageUrl,
-				part: isPart,
-				// A tool set's boxed sets (src/inventory/whole-sets.ts): found by
-				// search, never offered as a match or a part.
-				wholeSet: sql<boolean>`${products.wholeSetOfId} is not null`,
-			})
-			.from(products)
-			.where(carried)
-			.orderBy(products.sku),
+	async () => productIndex(getDb()),
 );
 
 // Every variant group with how many products it has, for picking one.
