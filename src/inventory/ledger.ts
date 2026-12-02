@@ -21,6 +21,7 @@ import {
 	lockRecipe,
 	lockRecipes,
 	lockStockProducts,
+	type MovementLine,
 	postMovements,
 	type StockLevel,
 } from "./ledger/post";
@@ -457,10 +458,12 @@ export async function recordCount(
 // when the caller knows what it's worth now (a receipt whose price was fixed
 // since). Each batch can be undone once. Undoing a count also puts
 // back the shelf's previous count date, unless a later count has replaced it.
+// `lines`, when the caller knows only part of it can come back (a merge
+// whose target sold some since), is what does instead of the exact opposite.
 export async function undoBatch(
 	db: Db,
 	batchId: string,
-	options: { costs?: CostLine[] } = {},
+	options: { costs?: CostLine[]; lines?: MovementLine[] } = {},
 ) {
 	return db.transaction(async (tx) => {
 		// A tool set's parts too, in the same id order every stock write uses:
@@ -483,12 +486,13 @@ export async function undoBatch(
 		if (await isUndone(tx, batchId)) throw new LedgerError("Already undone");
 		const reversal = await asStocked(
 			tx,
-			original.map((m) => ({
-				productId: m.productId,
-				locationId: m.locationId,
-				delta: -m.delta,
-				reason: m.reason,
-			})),
+			options.lines ??
+				original.map((m) => ({
+					productId: m.productId,
+					locationId: m.locationId,
+					delta: -m.delta,
+					reason: m.reason,
+				})),
 			options.costs ?? (await reversalOf(tx, batchId)),
 		);
 		const result = await postMovements(tx, {

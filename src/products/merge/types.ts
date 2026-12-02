@@ -10,12 +10,20 @@ export type Key = (string | number)[];
 export type MergeSummary = {
 	source: { id: number; sku: string };
 	target: { id: number; sku: string };
-	// How many rows of each kind move to the target, e.g. "listings: 3".
+	// How many rows of each kind move to the target, e.g. "listings: 3", and
+	// of the target's listings whose SKU change it settles.
 	moved: { what: string; count: number }[];
 	// Each shelf the source held stock on, with the target's before and after.
 	stock: { location: string; source: number; target: number; after: number }[];
-	// The target's average cost before and after the source's units join it.
-	cost: { source: number | null; target: number | null; after: number | null };
+	// The target's average cost before and after the source's units join it,
+	// and the value put on goods already sold, for units that met an oversold
+	// shelf (stock.ts).
+	cost: {
+		source: number | null;
+		target: number | null;
+		after: number | null;
+		sold: number;
+	};
 	// The target's blank details filled from the source's.
 	filled: { field: string; value: string }[];
 	// Where both had something that can only be one: what was kept, and what
@@ -37,6 +45,7 @@ export type ProductFields = Partial<{
 	variantName: string | null;
 	catalogId: number | null;
 	imageUrl: string | null;
+	imageByHand: boolean;
 	category: string | null;
 	barcode: string | null;
 	weightGrams: number | null;
@@ -67,7 +76,24 @@ export type MergeStep =
 			before: ProductFields;
 			after: ProductFields;
 	  }
-	// The ledger batch that moved the source's stock and value.
-	| { kind: "stock"; batchId: string };
+	// The ledger batch that moved the source's stock and value, the
+	// source's average its units left at, and each shelf as both had it.
+	| {
+			kind: "stock";
+			batchId: string;
+			unitCost: number | null;
+			shelves: { locationId: number; source: number; target: number }[];
+	  }
+	// Listings that stopped waiting on a SKU decision because their SKU
+	// names the target now, as they were.
+	| {
+			kind: "settled";
+			listings: {
+				id: number;
+				externalSku: string | null;
+				skuChangedAt: string;
+				skuChangedFrom: string | null;
+			}[];
+	  };
 
 export type MergeJournal = MergeStep[];

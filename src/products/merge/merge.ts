@@ -5,7 +5,7 @@ import { ProductError } from "../details";
 import { blockers, lockPair } from "./checks";
 import { settleProducts } from "./fields";
 import { newJournal } from "./journal";
-import { moveRows } from "./rows";
+import { moveRows, settleListings } from "./rows";
 import { moveStock } from "./stock";
 import type { MergeSummary } from "./types";
 
@@ -16,11 +16,12 @@ import type { MergeSummary } from "./types";
 // one transaction, journaled so undoMerge can reverse it.
 //
 // A dry run is the real merge, rolled back: what it reports is exactly what
-// applying does, with nothing written. Refusals (checks.ts) come the same
-// way from both.
+// applying does, and none of it is kept. The ids it drew stay used, as any
+// rolled-back insert's do; nothing reads meaning into their gaps. Refusals
+// (checks.ts) come the same way from both.
 
 export type MergeResult = MergeSummary & {
-	// The merge to undo; null on a dry run, which changed nothing.
+	// The merge to undo; null on a dry run, which kept nothing.
 	mergeId: number | null;
 };
 
@@ -58,6 +59,7 @@ export async function mergeProducts(
 			const { stock, cost } = await moveStock(tx, j, source, target);
 			await moveRows(tx, j, source, target);
 			const filled = await settleProducts(tx, j, source, target, record.id);
+			await settleListings(tx, j, target);
 			const summary: MergeSummary = {
 				source: { id: source.id, sku: source.sku },
 				target: { id: target.id, sku: target.sku },

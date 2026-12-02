@@ -20,7 +20,8 @@ export type BatchOwner =
 	| { kind: "return"; orderId: number; orderName: string }
 	| { kind: "sale"; orderId: number; orderName: string }
 	| { kind: "order"; orderId: number; orderName: string }
-	| { kind: "repair"; id: number };
+	| { kind: "repair"; id: number }
+	| { kind: "merge"; id: number; sku: string };
 
 const owners = (batchId: SQL) => sql`
 	select 'purchaseOrder' as kind, l.purchase_order_id as id, null as name
@@ -60,7 +61,9 @@ const owners = (batchId: SQL) => sql`
 	from stock_commitments c join orders o on o.id = c.order_id
 	where c.legacy_sale_batch_id = ${batchId}
 	union all
-	select 'repair', r.id, null from repairs r where r.parts_batch_id = ${batchId}`;
+	select 'repair', r.id, null from repairs r where r.parts_batch_id = ${batchId}
+	union all
+	select 'merge', m.id, m.source_sku from product_merges m where m.batch_id = ${batchId}`;
 
 // The owner named by the batch's reference, as posted by poName, transfers,
 // the bench, returns, and order stock.
@@ -114,6 +117,8 @@ export async function batchOwner(
 		case "transfer":
 		case "repair":
 			return { kind: row.kind, id: Number(row.id) };
+		case "merge":
+			return { kind: row.kind, id: Number(row.id), sku: row.name ?? "" };
 		case "fulfillment":
 		case "return":
 		case "sale":
@@ -142,6 +147,8 @@ export function ownerUndoMessage(owner: BatchOwner) {
 			return `This was ${owner.orderName}'s stock. Change it on the order.`;
 		case "repair":
 			return `These parts went to repair ${owner.id}. Change its parts there.`;
+		case "merge":
+			return `This moved ${owner.sku}'s stock when it was merged. Unmerge it on its page.`;
 	}
 }
 

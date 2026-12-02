@@ -38,6 +38,8 @@ export async function settleProducts(
 	for (const [field, label] of blanks) {
 		const value = source[field];
 		if (target[field] !== null || value === null) continue;
+		// A photo someone took off by hand stays off.
+		if (field === "imageUrl" && target.imageByHand) continue;
 		Object.assign(fill, { [field]: value });
 		filled.push({
 			field: label,
@@ -47,6 +49,9 @@ export async function settleProducts(
 					: String(value),
 		});
 	}
+	// A photo chosen by hand stays one on the target, so syncs leave it.
+	if (fill.imageUrl !== undefined && source.imageByHand !== target.imageByHand)
+		fill.imageByHand = source.imageByHand;
 	if (target.minStock === null && source.minStock !== null) {
 		fill.minStock = source.minStock;
 		fill.maxStock = source.maxStock;

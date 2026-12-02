@@ -2,17 +2,24 @@ import { and, eq, ne } from "drizzle-orm";
 import type { Db } from "#/db/client";
 import { locations, products, stockLevels } from "#/db/schema";
 import { postMovements } from "#/inventory/ledger/post";
-import type { CostLine } from "#/inventory/valuation";
+import { applyCost, type CostLine } from "#/inventory/valuation";
 import type { Product } from "./checks";
 import type { Journal } from "./journal";
 import type { MergeSummary } from "./types";
 
 // The source's stock joins the target's, shelf by shelf, as one ledger
 // batch: what each shelf held adds to the target's there (an oversold
-// shelf's shortfall too), and the source's shelves end at 0. Its value goes
-// with it at its average cost, so the target's average blends the two.
-// Movements are append-only, so this is how stock moves rather than
-// rewriting the source's history. Undoing the merge undoes this batch.
+// shelf's shortfall too), and the source's shelves end at 0. Movements are
+// append-only, so this is how stock moves rather than rewriting the
+// source's history. Undoing the merge gives back what the target still
+// holds of it (undo.ts).
+//
+// Value follows the units. Those the target holds more of come in at the
+// source's average and blend into the target's. Those that meet an
+// oversold shelf were sold already: one product's sale there went out at
+// its own average with nothing on the shelf to take it from (valuation.ts),
+// so the difference between that and what the items cost goes on what's
+// sold. Nothing is lost or counted twice.
 export async function moveStock(
 	tx: Db,
 	j: Journal,
@@ -44,29 +51,18 @@ export async function moveStock(
 		source: source.unitCost,
 		target: target.unitCost,
 		after: target.unitCost,
+		sold: 0,
 	};
 	if (shelves.length === 0) return { stock: [], cost };
 
-	const held = shelves.reduce((n, s) => n + Math.max(0, s.onHand), 0);
-	const costs: CostLine[] =
-		held > 0 && source.unitCost !== null
-			? [
-					{
-						productId: source.id,
-						kind: "merge",
-						units: -held,
-						value: -held * source.unitCost,
-						note: `Merged into ${target.sku}`,
-					},
-					{
-						productId: target.id,
-						kind: "merge",
-						units: held,
-						value: held * source.unitCost,
-						note: `Merged from ${source.sku}`,
-					},
-				]
-			: [];
+	const both = shelves.map((s) => ({
+		locationId: s.locationId,
+		source: s.onHand,
+		target: before.get(s.locationId) ?? 0,
+	}));
+	const split = splitUnits(both);
+	const held = [...before.values()].reduce((n, h) => n + Math.max(0, h), 0);
+	const costs = valueLines(source, target, held, split);
 	const { batchId } = await postMovements(tx, {
 		reference: `merge:${source.sku}:${target.sku}`,
 		note: `${source.sku} merged into ${target.sku}`,
@@ -86,7 +82,12 @@ export async function moveStock(
 			},
 		]),
 	});
-	j.steps.push({ kind: "stock", batchId });
+	j.steps.push({
+		kind: "stock",
+		batchId,
+		unitCost: source.unitCost,
+		shelves: both,
+	});
 	const [after] = await tx
 		.select({ unitCost: products.unitCost })
 		.from(products)
@@ -101,6 +102,100 @@ export async function moveStock(
 				after: had + s.onHand,
 			};
 		}),
-		cost: { ...cost, after: after?.unitCost ?? null },
+		cost: {
+			...cost,
+			after: after?.unitCost ?? null,
+			sold: costs
+				.filter((c) => c.units === 0 && c.share === 0)
+				.reduce((n, c) => n + (c.value ?? 0), 0),
+		},
 	};
+}
+
+// How many more items a shelf of the target holds for the source's units
+// there. Shelves hold none below 0 (heldOf), so of the source's items, those
+// beyond this met the target's oversold shelf; and from an oversold source
+// shelf it's below 0, the target's items it takes back.
+export const addedOn = (s: { source: number; target: number }) =>
+	Math.max(0, s.target + s.source) - Math.max(0, s.target);
+
+// Where the units go, across shelves: `added` are items the target holds
+// more of, `filled` the source's that met its oversold shelves, `usedUp`
+// the target's that the source's oversold shelves take.
+export function splitUnits(shelves: { source: number; target: number }[]) {
+	let added = 0;
+	let filled = 0;
+	let usedUp = 0;
+	for (const s of shelves) {
+		const change = addedOn(s);
+		if (s.source > 0) {
+			added += change;
+			filled += s.source - change;
+		} else usedUp -= change;
+	}
+	return { added, filled, usedUp };
+}
+
+// `held` is what the target held before, on every shelf.
+function valueLines(
+	source: Product,
+	target: Product,
+	held: number,
+	{ added, filled, usedUp }: ReturnType<typeof splitUnits>,
+): CostLine[] {
+	const from = source.unitCost;
+	const to = target.unitCost;
+	// What the target's items are worth once the source's join them, which
+	// those used up leave at.
+	const blended =
+		from === null
+			? to
+			: applyCost(held, to, { units: added, value: added * from }).avgAfter;
+	const lines: CostLine[] = [];
+	const sold = (productId: number, value: number, note: string) => {
+		if (value !== 0)
+			lines.push({ productId, kind: "merge", units: 0, value, share: 0, note });
+	};
+	if (from !== null && added + filled > 0)
+		lines.push({
+			productId: source.id,
+			kind: "merge",
+			units: -(added + filled),
+			value: -(added + filled) * from,
+			note: `Merged into ${target.sku}`,
+		});
+	if (from !== null && added > 0)
+		lines.push({
+			productId: target.id,
+			kind: "merge",
+			units: added,
+			value: added * from,
+			note: `Merged from ${source.sku}`,
+		});
+	if (from !== null && filled > 0) {
+		if (to !== null)
+			sold(
+				target.id,
+				filled * (from - to),
+				`${filled} of ${source.sku} filled oversold shelves`,
+			);
+		// No average to have sold them at: they went out with no cost, and
+		// take this one as their first (valuation.ts).
+		else if (added === 0)
+			lines.push({
+				productId: target.id,
+				kind: "merge",
+				units: 0,
+				value: filled * from,
+				perItem: from,
+				note: `${filled} of ${source.sku} filled oversold shelves`,
+			});
+	}
+	if (from !== null && blended !== null && usedUp > 0)
+		sold(
+			target.id,
+			usedUp * (blended - from),
+			`${source.sku}'s oversold shelves took ${usedUp}`,
+		);
+	return lines;
 }
