@@ -10,6 +10,13 @@ import { syncShopify } from "./shopify";
 
 const money = (amount: string) => ({ shopMoney: { amount } });
 
+// Two days ago at the given UTC hour. A first pass looks back only 60 days,
+// so fixed dates would age out of it.
+const dayStart = new Date();
+dayStart.setUTCHours(0, 0, 0, 0);
+const at = (hour: number) =>
+	new Date(dayStart.getTime() + (hour - 48) * 3_600_000).toISOString();
+
 const node = (
 	id: string,
 	updatedAt: string,
@@ -23,7 +30,7 @@ const node = (
 	app: null,
 	merchantOfRecordApp: null,
 	channelInformation: null,
-	createdAt: "2026-10-05T08:00:00Z",
+	createdAt: at(8),
 	updatedAt,
 	cancelledAt: null,
 	displayFulfillmentStatus,
@@ -56,9 +63,9 @@ const A = "gid://shopify/Order/1";
 const B = "gid://shopify/Order/2";
 const C = "gid://shopify/Order/3";
 const nodes: Record<string, ReturnType<typeof node>> = {
-	[A]: node(A, "2026-10-05T10:00:00.000Z", "PARTIALLY_FULFILLED", 2),
-	[B]: node(B, "2026-10-05T11:00:00.000Z", "UNFULFILLED", 3),
-	[C]: node(C, "2026-10-05T09:00:00.000Z", "PARTIALLY_FULFILLED", 3),
+	[A]: node(A, at(10), "PARTIALLY_FULFILLED", 2),
+	[B]: node(B, at(11), "UNFULFILLED", 3),
+	[C]: node(C, at(9), "PARTIALLY_FULFILLED", 3),
 };
 
 const json = (data: unknown) => new Response(JSON.stringify({ data }));
@@ -169,9 +176,7 @@ test("an unknown shipped count the search no longer finds is read again by id", 
 	expect(await shipped(C)).toEqual([null]);
 	// C hasn't changed since, and the cursor has moved past it.
 	listed = [];
-	await db
-		.update(schema.stores)
-		.set({ ordersSyncedThrough: new Date("2026-10-06T00:00:00Z") });
+	await db.update(schema.stores).set({ ordersSyncedThrough: new Date(at(24)) });
 	reads = oneShipped;
 	const healed = await pass();
 	expect(byId).toEqual([C]);
