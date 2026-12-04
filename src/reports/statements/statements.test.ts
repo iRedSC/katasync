@@ -100,6 +100,33 @@ describe("eBay", () => {
 		expect(s.channel === "ebay" && s.netSales).toBe(165);
 		expect(s.channel === "ebay" && s.marketplaceTax).toBe(6.1);
 	});
+
+	// November 2026's statement: one refund settled a case, and a dispute's
+	// hold was released the same day.
+	it("files case refunds as claims and a released hold as a dispute", () => {
+		const s = ebayStatement(october, [
+			{
+				...t("REFUND", "DEBIT", 361.06, 57.94),
+				references: [{ referenceType: "CASE_ID" }],
+			},
+			{
+				...t("REFUND", "DEBIT", 344.89, 54.11),
+				references: [{ referenceType: "CANCELLATION_ID" }],
+			},
+			t("REFUND", "DEBIT", 19.04, 2.96),
+			t("DISPUTE", "DEBIT", 19.98),
+			{
+				...t("CREDIT", "CREDIT", 19.98),
+				transactionId: "DISPUTE_HOLD_REVERSE-1-2",
+			},
+		]);
+		expect(figure(s, "Claims")).toBe(-361.06);
+		expect(figure(s, "Refunds (net of fees and credits)")).toBe(-363.93);
+		// Nets to nothing, so it isn't listed.
+		expect(figure(s, "Payment disputes")).toBeUndefined();
+		// A case refund still takes back the sale.
+		expect(s.channel === "ebay" && s.netSales).toBe(-840);
+	});
 });
 
 describe("TikTok", () => {

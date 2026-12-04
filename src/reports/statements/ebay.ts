@@ -29,6 +29,7 @@ export const ebayStatementTransaction = type({
 	amount: money,
 	"totalFeeAmount?": money,
 	"ebayCollectedTaxAmount?": money,
+	"references?": type({ referenceType: "string" }).array(),
 });
 type Transaction = typeof ebayStatementTransaction.infer;
 const page = type({
@@ -52,6 +53,21 @@ const PAYOUTS = new Set(["PAYOUT", "WITHDRAWAL"]);
 
 const signed = (t: Transaction, n: number) =>
 	t.bookingEntry === "CREDIT" ? n : -n;
+
+// The statement's line a transaction falls on, which isn't always its type.
+// A refund eBay made to settle a buyer's case is a claim there, and the
+// credit that releases a dispute's hold is a dispute, so a hold and its
+// release net to nothing on one line (as in November 2026's statement).
+function lineOf(t: Transaction) {
+	if (
+		t.transactionType === "REFUND" &&
+		t.references?.some((r) => r.referenceType === "CASE_ID")
+	)
+		return "CREDIT";
+	if (t.transactionType === "CREDIT" && t.transactionId.startsWith("DISPUTE_"))
+		return "DISPUTE";
+	return t.transactionType;
+}
 
 export function ebayStatement(
 	month: MonthWindow,
@@ -77,10 +93,8 @@ export function ebayStatement(
 			refundedGross += -amount + fee;
 			tax -= collected;
 		}
-		byType.set(
-			t.transactionType,
-			(byType.get(t.transactionType) ?? 0) + amount,
-		);
+		const line = lineOf(t);
+		byType.set(line, (byType.get(line) ?? 0) + amount);
 	}
 	const take = (type: string) => {
 		const amount = byType.get(type) ?? 0;
