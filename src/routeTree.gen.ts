@@ -63,6 +63,7 @@ import { Route as ApiOauthSplatRouteImport } from './routes/api/oauth/$'
 import { Route as ApiPoEmailAttachmentsAttachmentIdRouteImport } from './routes/api/po-email-attachments/$attachmentId'
 import { Route as ApiPoFileUploadsPurchaseOrderIdRouteImport } from './routes/api/po-file-uploads/$purchaseOrderId'
 import { Route as ApiPoFilesFileIdRouteImport } from './routes/api/po-files/$fileId'
+import { Route as ApiProductPhotosIndexRouteImport } from './routes/api/product-photos/index'
 import { Route as ApiReturnMediaMediaIdRouteImport } from './routes/api/return-media/$mediaId'
 import { Route as ApiWebhooksChannelRouteImport } from './routes/api/webhooks/$channel'
 import { Route as LabelsBenchIdRouteImport } from './routes/labels/bench.$id'
@@ -71,6 +72,7 @@ import { Route as LabelsRepairsIdRouteImport } from './routes/labels/repairs.$id
 import { Route as OrdersReturnsInsightsRouteImport } from './routes/orders/returns_.insights'
 import { Route as OrdersReturnsRefundsRouteImport } from './routes/orders/returns_.refunds'
 import { Route as PrintRepairsIdRouteImport } from './routes/print/repairs.$id'
+import { Route as ProductsPhotoIdRouteImport } from './routes/products/photo.$id'
 import { Route as PurchasingCatalogPhotoIdRouteImport } from './routes/purchasing/catalog-photo.$id'
 import { Route as PurchasingCatalogsIndexRouteImport } from './routes/purchasing/catalogs/index'
 import { Route as PurchasingCatalogsIdRouteImport } from './routes/purchasing/catalogs/$id'
@@ -87,6 +89,7 @@ import { Route as ApiCronSyncChannelRouteImport } from './routes/api/cron/sync.$
 import { Route as ApiShopifyOrdersOrderIdRouteImport } from './routes/api/shopify/orders.$orderId'
 import { Route as ApiUploadsDamageTokenRouteImport } from './routes/api/uploads/damage.$token'
 import { Route as ApiUploadsPoFileTokenRouteImport } from './routes/api/uploads/po-file.$token'
+import { Route as ApiUploadsProductPhotoTokenRouteImport } from './routes/api/uploads/product-photo.$token'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -361,6 +364,11 @@ const ApiPoFilesFileIdRoute = ApiPoFilesFileIdRouteImport.update({
   path: '/api/po-files/$fileId',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiProductPhotosIndexRoute = ApiProductPhotosIndexRouteImport.update({
+  id: '/api/product-photos/',
+  path: '/api/product-photos/',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiReturnMediaMediaIdRoute = ApiReturnMediaMediaIdRouteImport.update({
   id: '/api/return-media/$mediaId',
   path: '/api/return-media/$mediaId',
@@ -399,6 +407,11 @@ const OrdersReturnsRefundsRoute = OrdersReturnsRefundsRouteImport.update({
 const PrintRepairsIdRoute = PrintRepairsIdRouteImport.update({
   id: '/print/repairs/$id',
   path: '/print/repairs/$id',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ProductsPhotoIdRoute = ProductsPhotoIdRouteImport.update({
+  id: '/products/photo/$id',
+  path: '/products/photo/$id',
   getParentRoute: () => rootRouteImport,
 } as any)
 const PurchasingCatalogPhotoIdRoute =
@@ -485,6 +498,12 @@ const ApiUploadsPoFileTokenRoute = ApiUploadsPoFileTokenRouteImport.update({
   path: '/api/uploads/po-file/$token',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiUploadsProductPhotoTokenRoute =
+  ApiUploadsProductPhotoTokenRouteImport.update({
+    id: '/api/uploads/product-photo/$token',
+    path: '/api/uploads/product-photo/$token',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -548,6 +567,7 @@ export interface FileRoutesByFullPath {
   '/orders/returns/insights': typeof OrdersReturnsInsightsRoute
   '/orders/returns/refunds': typeof OrdersReturnsRefundsRoute
   '/print/repairs/$id': typeof PrintRepairsIdRoute
+  '/products/photo/$id': typeof ProductsPhotoIdRoute
   '/purchasing/catalog-photo/$id': typeof PurchasingCatalogPhotoIdRoute
   '/purchasing/catalogs/$id': typeof PurchasingCatalogsIdRoute
   '/purchasing/damage-photo/$id': typeof PurchasingDamagePhotoIdRoute
@@ -555,6 +575,7 @@ export interface FileRoutesByFullPath {
   '/purchasing/suggested/$supplierId': typeof PurchasingSuggestedSupplierIdRoute
   '/purchasing/suppliers/$id': typeof PurchasingSuppliersIdRoute
   '/api/catalog-photos/': typeof ApiCatalogPhotosIndexRoute
+  '/api/product-photos/': typeof ApiProductPhotosIndexRoute
   '/purchasing/catalogs/': typeof PurchasingCatalogsIndexRoute
   '/purchasing/suppliers/': typeof PurchasingSuppliersIndexRoute
   '/api/cron/costs/$channel': typeof ApiCronCostsChannelRoute
@@ -565,6 +586,7 @@ export interface FileRoutesByFullPath {
   '/api/shopify/orders/$orderId': typeof ApiShopifyOrdersOrderIdRoute
   '/api/uploads/damage/$token': typeof ApiUploadsDamageTokenRoute
   '/api/uploads/po-file/$token': typeof ApiUploadsPoFileTokenRoute
+  '/api/uploads/product-photo/$token': typeof ApiUploadsProductPhotoTokenRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -628,6 +650,7 @@ export interface FileRoutesByTo {
   '/orders/returns/insights': typeof OrdersReturnsInsightsRoute
   '/orders/returns/refunds': typeof OrdersReturnsRefundsRoute
   '/print/repairs/$id': typeof PrintRepairsIdRoute
+  '/products/photo/$id': typeof ProductsPhotoIdRoute
   '/purchasing/catalog-photo/$id': typeof PurchasingCatalogPhotoIdRoute
   '/purchasing/catalogs/$id': typeof PurchasingCatalogsIdRoute
   '/purchasing/damage-photo/$id': typeof PurchasingDamagePhotoIdRoute
@@ -635,6 +658,7 @@ export interface FileRoutesByTo {
   '/purchasing/suggested/$supplierId': typeof PurchasingSuggestedSupplierIdRoute
   '/purchasing/suppliers/$id': typeof PurchasingSuppliersIdRoute
   '/api/catalog-photos': typeof ApiCatalogPhotosIndexRoute
+  '/api/product-photos': typeof ApiProductPhotosIndexRoute
   '/purchasing/catalogs': typeof PurchasingCatalogsIndexRoute
   '/purchasing/suppliers': typeof PurchasingSuppliersIndexRoute
   '/api/cron/costs/$channel': typeof ApiCronCostsChannelRoute
@@ -645,6 +669,7 @@ export interface FileRoutesByTo {
   '/api/shopify/orders/$orderId': typeof ApiShopifyOrdersOrderIdRoute
   '/api/uploads/damage/$token': typeof ApiUploadsDamageTokenRoute
   '/api/uploads/po-file/$token': typeof ApiUploadsPoFileTokenRoute
+  '/api/uploads/product-photo/$token': typeof ApiUploadsProductPhotoTokenRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -709,6 +734,7 @@ export interface FileRoutesById {
   '/orders/returns_/insights': typeof OrdersReturnsInsightsRoute
   '/orders/returns_/refunds': typeof OrdersReturnsRefundsRoute
   '/print/repairs/$id': typeof PrintRepairsIdRoute
+  '/products/photo/$id': typeof ProductsPhotoIdRoute
   '/purchasing/catalog-photo/$id': typeof PurchasingCatalogPhotoIdRoute
   '/purchasing/catalogs/$id': typeof PurchasingCatalogsIdRoute
   '/purchasing/damage-photo/$id': typeof PurchasingDamagePhotoIdRoute
@@ -716,6 +742,7 @@ export interface FileRoutesById {
   '/purchasing/suggested/$supplierId': typeof PurchasingSuggestedSupplierIdRoute
   '/purchasing/suppliers/$id': typeof PurchasingSuppliersIdRoute
   '/api/catalog-photos/': typeof ApiCatalogPhotosIndexRoute
+  '/api/product-photos/': typeof ApiProductPhotosIndexRoute
   '/purchasing/catalogs/': typeof PurchasingCatalogsIndexRoute
   '/purchasing/suppliers/': typeof PurchasingSuppliersIndexRoute
   '/api/cron/costs/$channel': typeof ApiCronCostsChannelRoute
@@ -726,6 +753,7 @@ export interface FileRoutesById {
   '/api/shopify/orders/$orderId': typeof ApiShopifyOrdersOrderIdRoute
   '/api/uploads/damage/$token': typeof ApiUploadsDamageTokenRoute
   '/api/uploads/po-file/$token': typeof ApiUploadsPoFileTokenRoute
+  '/api/uploads/product-photo/$token': typeof ApiUploadsProductPhotoTokenRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -791,6 +819,7 @@ export interface FileRouteTypes {
     | '/orders/returns/insights'
     | '/orders/returns/refunds'
     | '/print/repairs/$id'
+    | '/products/photo/$id'
     | '/purchasing/catalog-photo/$id'
     | '/purchasing/catalogs/$id'
     | '/purchasing/damage-photo/$id'
@@ -798,6 +827,7 @@ export interface FileRouteTypes {
     | '/purchasing/suggested/$supplierId'
     | '/purchasing/suppliers/$id'
     | '/api/catalog-photos/'
+    | '/api/product-photos/'
     | '/purchasing/catalogs/'
     | '/purchasing/suppliers/'
     | '/api/cron/costs/$channel'
@@ -808,6 +838,7 @@ export interface FileRouteTypes {
     | '/api/shopify/orders/$orderId'
     | '/api/uploads/damage/$token'
     | '/api/uploads/po-file/$token'
+    | '/api/uploads/product-photo/$token'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -871,6 +902,7 @@ export interface FileRouteTypes {
     | '/orders/returns/insights'
     | '/orders/returns/refunds'
     | '/print/repairs/$id'
+    | '/products/photo/$id'
     | '/purchasing/catalog-photo/$id'
     | '/purchasing/catalogs/$id'
     | '/purchasing/damage-photo/$id'
@@ -878,6 +910,7 @@ export interface FileRouteTypes {
     | '/purchasing/suggested/$supplierId'
     | '/purchasing/suppliers/$id'
     | '/api/catalog-photos'
+    | '/api/product-photos'
     | '/purchasing/catalogs'
     | '/purchasing/suppliers'
     | '/api/cron/costs/$channel'
@@ -888,6 +921,7 @@ export interface FileRouteTypes {
     | '/api/shopify/orders/$orderId'
     | '/api/uploads/damage/$token'
     | '/api/uploads/po-file/$token'
+    | '/api/uploads/product-photo/$token'
   id:
     | '__root__'
     | '/'
@@ -951,6 +985,7 @@ export interface FileRouteTypes {
     | '/orders/returns_/insights'
     | '/orders/returns_/refunds'
     | '/print/repairs/$id'
+    | '/products/photo/$id'
     | '/purchasing/catalog-photo/$id'
     | '/purchasing/catalogs/$id'
     | '/purchasing/damage-photo/$id'
@@ -958,6 +993,7 @@ export interface FileRouteTypes {
     | '/purchasing/suggested/$supplierId'
     | '/purchasing/suppliers/$id'
     | '/api/catalog-photos/'
+    | '/api/product-photos/'
     | '/purchasing/catalogs/'
     | '/purchasing/suppliers/'
     | '/api/cron/costs/$channel'
@@ -968,6 +1004,7 @@ export interface FileRouteTypes {
     | '/api/shopify/orders/$orderId'
     | '/api/uploads/damage/$token'
     | '/api/uploads/po-file/$token'
+    | '/api/uploads/product-photo/$token'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -1032,6 +1069,7 @@ export interface RootRouteChildren {
   OrdersReturnsInsightsRoute: typeof OrdersReturnsInsightsRoute
   OrdersReturnsRefundsRoute: typeof OrdersReturnsRefundsRoute
   PrintRepairsIdRoute: typeof PrintRepairsIdRoute
+  ProductsPhotoIdRoute: typeof ProductsPhotoIdRoute
   PurchasingCatalogPhotoIdRoute: typeof PurchasingCatalogPhotoIdRoute
   PurchasingCatalogsIdRoute: typeof PurchasingCatalogsIdRoute
   PurchasingDamagePhotoIdRoute: typeof PurchasingDamagePhotoIdRoute
@@ -1039,6 +1077,7 @@ export interface RootRouteChildren {
   PurchasingSuggestedSupplierIdRoute: typeof PurchasingSuggestedSupplierIdRoute
   PurchasingSuppliersIdRoute: typeof PurchasingSuppliersIdRoute
   ApiCatalogPhotosIndexRoute: typeof ApiCatalogPhotosIndexRoute
+  ApiProductPhotosIndexRoute: typeof ApiProductPhotosIndexRoute
   PurchasingCatalogsIndexRoute: typeof PurchasingCatalogsIndexRoute
   PurchasingSuppliersIndexRoute: typeof PurchasingSuppliersIndexRoute
   ApiCronCostsChannelRoute: typeof ApiCronCostsChannelRoute
@@ -1049,6 +1088,7 @@ export interface RootRouteChildren {
   ApiShopifyOrdersOrderIdRoute: typeof ApiShopifyOrdersOrderIdRoute
   ApiUploadsDamageTokenRoute: typeof ApiUploadsDamageTokenRoute
   ApiUploadsPoFileTokenRoute: typeof ApiUploadsPoFileTokenRoute
+  ApiUploadsProductPhotoTokenRoute: typeof ApiUploadsProductPhotoTokenRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -1431,6 +1471,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiPoFilesFileIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/product-photos/': {
+      id: '/api/product-photos/'
+      path: '/api/product-photos'
+      fullPath: '/api/product-photos/'
+      preLoaderRoute: typeof ApiProductPhotosIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/return-media/$mediaId': {
       id: '/api/return-media/$mediaId'
       path: '/api/return-media/$mediaId'
@@ -1485,6 +1532,13 @@ declare module '@tanstack/react-router' {
       path: '/print/repairs/$id'
       fullPath: '/print/repairs/$id'
       preLoaderRoute: typeof PrintRepairsIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/products/photo/$id': {
+      id: '/products/photo/$id'
+      path: '/products/photo/$id'
+      fullPath: '/products/photo/$id'
+      preLoaderRoute: typeof ProductsPhotoIdRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/purchasing/catalog-photo/$id': {
@@ -1599,6 +1653,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiUploadsPoFileTokenRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/uploads/product-photo/$token': {
+      id: '/api/uploads/product-photo/$token'
+      path: '/api/uploads/product-photo/$token'
+      fullPath: '/api/uploads/product-photo/$token'
+      preLoaderRoute: typeof ApiUploadsProductPhotoTokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -1666,6 +1727,7 @@ const rootRouteChildren: RootRouteChildren = {
   OrdersReturnsInsightsRoute: OrdersReturnsInsightsRoute,
   OrdersReturnsRefundsRoute: OrdersReturnsRefundsRoute,
   PrintRepairsIdRoute: PrintRepairsIdRoute,
+  ProductsPhotoIdRoute: ProductsPhotoIdRoute,
   PurchasingCatalogPhotoIdRoute: PurchasingCatalogPhotoIdRoute,
   PurchasingCatalogsIdRoute: PurchasingCatalogsIdRoute,
   PurchasingDamagePhotoIdRoute: PurchasingDamagePhotoIdRoute,
@@ -1673,6 +1735,7 @@ const rootRouteChildren: RootRouteChildren = {
   PurchasingSuggestedSupplierIdRoute: PurchasingSuggestedSupplierIdRoute,
   PurchasingSuppliersIdRoute: PurchasingSuppliersIdRoute,
   ApiCatalogPhotosIndexRoute: ApiCatalogPhotosIndexRoute,
+  ApiProductPhotosIndexRoute: ApiProductPhotosIndexRoute,
   PurchasingCatalogsIndexRoute: PurchasingCatalogsIndexRoute,
   PurchasingSuppliersIndexRoute: PurchasingSuppliersIndexRoute,
   ApiCronCostsChannelRoute: ApiCronCostsChannelRoute,
@@ -1683,6 +1746,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiShopifyOrdersOrderIdRoute: ApiShopifyOrdersOrderIdRoute,
   ApiUploadsDamageTokenRoute: ApiUploadsDamageTokenRoute,
   ApiUploadsPoFileTokenRoute: ApiUploadsPoFileTokenRoute,
+  ApiUploadsProductPhotoTokenRoute: ApiUploadsProductPhotoTokenRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

@@ -67,13 +67,11 @@ export async function postMovements(
 	}
 
 	return db.transaction(async (tx) => {
-		const productIds = [
-			...new Set([
-				...lines.map((line) => line.productId),
-				...(input.costs ?? []).map((cost) => cost.productId),
-			]),
-		];
-		const locked = await lockStockProducts(tx, productIds);
+		const { lines, costs, locked } = await ontoMerged(
+			tx,
+			input.lines,
+			input.costs ?? [],
+		);
 		const bundles = locked.filter((product) => product.kind === "bundle");
 		if (bundles.length > 0) {
 			throw new LedgerError(
@@ -82,7 +80,7 @@ export async function postMovements(
 		}
 
 		const batchId = crypto.randomUUID();
-		await postBatchCosts(tx, input.costs ?? [], batchId);
+		await postBatchCosts(tx, costs, batchId);
 		await tx.insert(movements).values(
 			lines.map((line) => ({
 				...line,
@@ -115,6 +113,57 @@ export async function postMovements(
 		}
 		return { batchId, levels };
 	});
+}
+
+// Locks the products the lines and costs name and returns them, with any
+// naming a merged product (products.mergedIntoId) moved onto the product it
+// was merged into: a pre-merge sale cancelled, or a count undone, lands
+// where the merge put that stock, so a merged product never holds any
+// again. Lines that meet on one shelf for one reason add up, and drop out
+// if that comes to nothing. Merging locks the product it merges, so once
+// locked here none of them can be merged before this commits.
+async function ontoMerged(
+	tx: Db,
+	lines: MovementLine[],
+	costs: CostLine[],
+): Promise<{
+	lines: MovementLine[];
+	costs: CostLine[];
+	locked: (typeof products.$inferSelect)[];
+}> {
+	for (;;) {
+		const locked = await lockStockProducts(tx, [
+			...lines.map((line) => line.productId),
+			...costs.map((cost) => cost.productId),
+		]);
+		const into = new Map(
+			locked.flatMap((p) =>
+				p.mergedIntoId === null ? [] : [[p.id, p.mergedIntoId] as const],
+			),
+		);
+		if (into.size === 0) return { lines, costs, locked };
+		const onto = (id: number) => into.get(id) ?? id;
+		const summed = new Map<string, MovementLine>();
+		for (const line of lines) {
+			const productId = onto(line.productId);
+			const key = `${productId}:${line.locationId}:${line.reason}`;
+			const had = summed.get(key);
+			summed.set(key, {
+				...line,
+				productId,
+				delta: (had?.delta ?? 0) + line.delta,
+			});
+		}
+		lines = [...summed.values()].filter(
+			(line) => line.delta !== 0 || line.reason === "opening_balance",
+		);
+		if (lines.length === 0)
+			throw new LedgerError("Nothing moves once merged products are mapped");
+		costs = costs.map((cost) => ({
+			...cost,
+			productId: onto(cost.productId),
+		}));
+	}
 }
 
 export async function lockStockProducts(db: Db, productIds: number[]) {

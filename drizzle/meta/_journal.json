@@ -1338,6 +1338,48 @@
       "when": 1796228145309,
       "tag": "0190_tiktok_fee_estimates",
       "breakpoints": true
+    },
+    {
+      "idx": 191,
+      "version": "7",
+      "when": 1796240216440,
+      "tag": "0191_variant_groups_product_moves",
+      "breakpoints": true
+    },
+    {
+      "idx": 192,
+      "version": "7",
+      "when": 1796241775323,
+      "tag": "0192_product_refresh",
+      "breakpoints": true
+    },
+    {
+      "idx": 193,
+      "version": "7",
+      "when": 1796241802977,
+      "tag": "0193_listing_sku_changes",
+      "breakpoints": true
+    },
+    {
+      "idx": 194,
+      "version": "7",
+      "when": 1796241812010,
+      "tag": "0194_price_lists_and_tiers",
+      "breakpoints": true
+    },
+    {
+      "idx": 195,
+      "version": "7",
+      "when": 1796241903913,
+      "tag": "0195_listing_integrity",
+      "breakpoints": true
+    },
+    {
+      "idx": 196,
+      "version": "7",
+      "when": 1796241961711,
+      "tag": "0196_product_merges",
+      "breakpoints": true
     }
   ]
 }

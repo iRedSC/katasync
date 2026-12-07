@@ -12,7 +12,7 @@ import {
 	suppliers,
 } from "#/db/schema";
 import { setsOf } from "#/purchasing/sets";
-import { newLine } from "./lines";
+import { newLine, offerTerms } from "./lines";
 import { PurchaseOrderError } from "./lock";
 
 // How many single items of each part a draft's tool set lines come to: the
@@ -300,11 +300,50 @@ export async function setLineParts(db: Db, lineId: number) {
 	return { ...line, sets: setsOf(line), parts };
 }
 
-// Adds single items of several products to a draft: each product's items go
-// onto its line in that line's unit, rounded up to whole units, or onto a new
-// line in the supplier's unit. Existing lines are read once and updated in one
-// statement, and new lines inserted in one, so a set with many parts costs a
-// few statements, not a few per part. Runs under the draft's lock.
+type LineTerms = Awaited<ReturnType<typeof offerTerms>>;
+
+// Where single items of several products go on a draft: each product's onto
+// its line in that line's unit, rounded up to whole units, or onto a new line
+// in the unit and at the price termsOf gives. What sending does with a set's
+// parts, worked out once for both doing it and projecting it.
+async function itemsOnto(
+	lines: {
+		id: number;
+		productId: number;
+		quantity: number;
+		packSize: number;
+	}[],
+	items: Map<number, number>,
+	termsOf: (productId: number) => Promise<LineTerms>,
+) {
+	const onDraft = new Map(lines.map((l) => [l.productId, l]));
+	const updates: { id: number; quantity: number }[] = [];
+	const added: (LineTerms & { productId: number; quantity: number })[] = [];
+	for (const [productId, count] of items) {
+		const line = onDraft.get(productId);
+		if (line) {
+			updates.push({
+				id: line.id,
+				quantity: line.quantity + Math.ceil(count / line.packSize),
+			});
+			continue;
+		}
+		const { terms, unitCost } = await termsOf(productId);
+		added.push({
+			productId,
+			terms,
+			quantity: Math.ceil(count / terms.packSize),
+			unitCost,
+		});
+	}
+	return { updates, added };
+}
+
+// Adds single items of several products to a draft (itemsOnto), a new line
+// taking its terms and price from the supplier (newLine). Existing lines are
+// read once and updated in one statement, and new lines inserted in one, so
+// a set with many parts costs a few statements, not a few per part. Runs
+// under the draft's lock.
 export async function addItemsBatch(
 	db: Db,
 	purchaseOrderId: number,
@@ -330,33 +369,68 @@ export async function addItemsBatch(
 				inArray(purchaseOrderLines.productId, [...items.keys()]),
 			),
 		);
-	const onDraft = new Map(lines.map((l) => [l.productId, l]));
-	const updates: { id: number; quantity: number }[] = [];
-	const added: (typeof purchaseOrderLines.$inferInsert)[] = [];
-	for (const [productId, count] of items) {
-		const line = onDraft.get(productId);
-		if (line) {
-			updates.push({
-				id: line.id,
-				quantity: line.quantity + Math.ceil(count / line.packSize),
-			});
-			continue;
-		}
-		// A new line takes its terms and price from the supplier, one at a time.
-		const { terms, unitCost } = await newLine(db, productId, po.supplierId);
-		added.push({
-			purchaseOrderId,
-			productId,
-			...terms,
-			quantity: Math.ceil(count / terms.packSize),
-			unitCost,
-		});
-	}
+	const { updates, added } = await itemsOnto(lines, items, (productId) =>
+		newLine(db, productId, po.supplierId),
+	);
 	if (updates.length > 0)
 		await db.execute(sql`
 			update ${purchaseOrderLines} set quantity = v.quantity
 			from jsonb_to_recordset(${JSON.stringify(updates)}::jsonb)
 				as v(id integer, quantity integer)
 			where ${purchaseOrderLines.id} = v.id`);
-	if (added.length > 0) await db.insert(purchaseOrderLines).values(added);
+	if (added.length > 0)
+		await db.insert(purchaseOrderLines).values(
+			added.map(({ productId, terms, quantity, unitCost }) => ({
+				purchaseOrderId,
+				productId,
+				...terms,
+				quantity,
+				unitCost,
+			})),
+		);
+}
+
+// A draft's lines as sending would leave them (splitSets): its tool sets
+// gone, their parts on the parts' own lines or on new ones at the supplier's
+// price. Writes and locks nothing. id is null on a line sending would add.
+export async function linesOnceSent(db: Db, purchaseOrderId: number) {
+	const [po] = await db
+		.select({ supplierId: purchaseOrders.supplierId })
+		.from(purchaseOrders)
+		.where(eq(purchaseOrders.id, purchaseOrderId));
+	if (!po) throw new Error(`PO ${purchaseOrderId} doesn't exist`);
+	const lines = await db
+		.select({
+			id: purchaseOrderLines.id,
+			productId: purchaseOrderLines.productId,
+			quantity: purchaseOrderLines.quantity,
+			packSize: purchaseOrderLines.packSize,
+			unitCost: purchaseOrderLines.unitCost,
+		})
+		.from(purchaseOrderLines)
+		.innerJoin(products, eq(products.id, purchaseOrderLines.productId))
+		.where(
+			and(
+				eq(purchaseOrderLines.purchaseOrderId, purchaseOrderId),
+				ne(products.kind, "bundle"),
+			),
+		);
+	const { updates, added } = await itemsOnto(
+		lines,
+		await partsOfSets(db, purchaseOrderId),
+		(productId) => offerTerms(db, productId, po.supplierId),
+	);
+	const quantities = new Map(updates.map((u) => [u.id, u.quantity]));
+	return [
+		...lines.map((l) => ({
+			id: l.id as number | null,
+			quantity: quantities.get(l.id) ?? l.quantity,
+			unitCost: l.unitCost,
+		})),
+		...added.map((a) => ({
+			id: null,
+			quantity: a.quantity,
+			unitCost: a.unitCost,
+		})),
+	];
 }

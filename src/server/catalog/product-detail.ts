@@ -1,7 +1,9 @@
 import { createServerFn } from "@tanstack/react-start";
 import { type } from "arktype";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { listingDisagreements } from "#/channels/listing-checks";
 import { listingSold } from "#/channels/listing-edits";
+import { sellerListingUrl } from "#/channels/listing-urls";
 import { getDb } from "#/db/client";
 import {
 	costEntries,
@@ -11,6 +13,7 @@ import {
 	productAliases,
 	productComponents,
 	productGroups,
+	productMerges,
 	products,
 	shelfTargets,
 	stockLevels,
@@ -22,6 +25,7 @@ import { isOurs } from "#/inventory/locations";
 import { onlineStock } from "#/inventory/online-stock";
 import { wholeSetOf } from "#/inventory/whole-sets";
 import { productHistory } from "#/products/archive";
+import { skuKey } from "#/products/sku";
 import { membershipOf } from "#/purchasing/reorder";
 
 // The product's ID, from its SKU. The product page loads everything else by ID,
@@ -33,8 +37,14 @@ export const getProductId = createServerFn({ method: "GET" })
 			.select({ id: products.id })
 			.from(products)
 			.where(eq(products.sku, data.sku));
-		if (!product) throw new Error(`No product ${data.sku}`);
-		return product.id;
+		if (product) return product.id;
+		// A link from before a rename still opens the product.
+		const [renamed] = await getDb()
+			.select({ id: productAliases.productId })
+			.from(productAliases)
+			.where(sql`lower(btrim(${productAliases.alias})) = ${skuKey(data.sku)}`);
+		if (!renamed) throw new Error(`No product ${data.sku}`);
+		return renamed.id;
 	});
 
 export const getProductDetail = createServerFn({ method: "GET" })
@@ -93,10 +103,14 @@ export const getProductDetail = createServerFn({ method: "GET" })
 				: null,
 			product.groupId
 				? db
-						.select({ sku: products.sku, variantName: products.variantName })
+						.select({
+							id: products.id,
+							sku: products.sku,
+							variantName: products.variantName,
+						})
 						.from(products)
 						.where(eq(products.groupId, product.groupId))
-						.orderBy(products.variantName)
+						.orderBy(products.variantName, products.sku)
 				: [],
 			db
 				.select({
@@ -155,6 +169,8 @@ export const getProductDetail = createServerFn({ method: "GET" })
 					// never sold, as deleteListings allows.
 					goneAt: listings.goneAt,
 					sold: listingSold,
+					// Its channel SKU changed and waits for a decision.
+					skuChangedAt: listings.skuChangedAt,
 				})
 				.from(listings)
 				.innerJoin(stores, eq(stores.id, listings.storeId))
@@ -199,30 +215,32 @@ export const getProductDetail = createServerFn({ method: "GET" })
 						.select({ id: products.id, sku: products.sku })
 						.from(products)
 						.where(eq(products.id, tiedId));
-		const [availability, abc, sets, partShelves, pastUse] = await Promise.all([
-			getAvailability(
-				db,
-				[product.id, ...partIds, ...(tied ? [tied.id] : [])],
-				online,
-			),
-			abcClasses(db),
-			membershipOf(db, product.id),
-			// Each part on each of our shelves, so assembling a kit offers only
-			// what the shelf can build.
-			partIds.length > 0 && product.kind === "kit"
-				? db
-						.select({
-							productId: stockLevels.productId,
-							locationId: stockLevels.locationId,
-							onHand: stockLevels.onHand,
-						})
-						.from(stockLevels)
-						.innerJoin(locations, eq(locations.id, stockLevels.locationId))
-						.where(and(inArray(stockLevels.productId, partIds), isOurs))
-				: [],
-			// Only an archived product offers Delete, so only it is asked.
-			product.archivedAt ? productHistory(db, product.id) : null,
-		]);
+		const [availability, abc, sets, partShelves, pastUse, flags] =
+			await Promise.all([
+				getAvailability(
+					db,
+					[product.id, ...partIds, ...(tied ? [tied.id] : [])],
+					online,
+				),
+				abcClasses(db),
+				membershipOf(db, product.id),
+				// Each part on each of our shelves, so assembling a kit offers only
+				// what the shelf can build.
+				partIds.length > 0 && product.kind === "kit"
+					? db
+							.select({
+								productId: stockLevels.productId,
+								locationId: stockLevels.locationId,
+								onHand: stockLevels.onHand,
+							})
+							.from(stockLevels)
+							.innerJoin(locations, eq(locations.id, stockLevels.locationId))
+							.where(and(inArray(stockLevels.productId, partIds), isOurs))
+					: [],
+				// Only an archived product offers Delete, so only it is asked.
+				product.archivedAt ? productHistory(db, product.id) : null,
+				listingDisagreements(db, { productId: product.id }),
+			]);
 		// Tool sets rank among themselves (see AbcResult.sets).
 		const ranking = product.kind === "bundle" ? abc.sets : abc.classes;
 		const rank = ranking.get(product.id);
@@ -242,7 +260,13 @@ export const getProductDetail = createServerFn({ method: "GET" })
 			sets,
 			stock,
 			aliases: aliases.map((a) => a.alias),
-			listings: productListings,
+			// Each listing with what looks off about it, if anything.
+			listings: productListings.map((l) => ({
+				...l,
+				sellerUrl: sellerListingUrl(l),
+				disagreements:
+					flags.find((f) => f.listingId === l.id)?.disagreements ?? [],
+			})),
 			history,
 			costHistory: await costHistory,
 			available: availability.get(product.id) ?? 0,
@@ -265,7 +289,23 @@ export const getProductDetail = createServerFn({ method: "GET" })
 			// No history at all, so it can be deleted outright
 			// (src/products/archive.ts).
 			deletable: pastUse !== null && pastUse.size === 0,
+			// What it was merged into, and the merge to undo (src/products/merge).
+			merged: product.mergedIntoId === null ? null : await mergeOf(product.id),
 		};
 	});
+
+async function mergeOf(productId: number) {
+	const [merge] = await getDb()
+		.select({ id: productMerges.id, into: products.sku })
+		.from(productMerges)
+		.innerJoin(products, eq(products.id, productMerges.targetId))
+		.where(
+			and(
+				eq(productMerges.sourceId, productId),
+				isNull(productMerges.undoneAt),
+			),
+		);
+	return merge ?? null;
+}
 
 export type ProductDetail = Awaited<ReturnType<typeof getProductDetail>>;

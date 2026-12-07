@@ -26,6 +26,7 @@ import type { Condition } from "#/inbox/rules";
 import type { VoicemailState } from "#/inbox/voicemail-model";
 import type { Standing } from "#/markets/standing";
 import type { ReturnLabel, SafetClaim } from "#/orders/return-evidence";
+import type { MergeJournal, MergeSummary } from "#/products/merge/types";
 import type { Applied, Proposal } from "#/purchasing/inbox/ai-filing-shapes";
 import type { Statement } from "#/reports/statements/types";
 
@@ -91,13 +92,22 @@ export const locations = pgTable(
 export const productKind = pgEnum("product_kind", ["simple", "kit", "bundle"]);
 
 // A family of variants, e.g. one flat box in several sizes. Display only:
-// stock, recipes, and listings all work on individual products.
-export const productGroups = pgTable("product_groups", {
-	id: integer().primaryKey().generatedAlwaysAsIdentity(),
-	name: text().notNull().unique(),
-	imageUrl: text(),
-	createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
-});
+// stock, recipes, and listings all work on individual products. A group
+// lives while it has a product; the last one leaving deletes it
+// (src/products/groups.ts).
+export const productGroups = pgTable(
+	"product_groups",
+	{
+		id: integer().primaryKey().generatedAlwaysAsIdentity(),
+		name: text().notNull().unique(),
+		imageUrl: text(),
+		createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+	},
+	// One group per name in any capitals, as setVariantGroups finds them.
+	(t) => [
+		uniqueIndex("product_groups_name_idx").on(sql`lower(btrim(${t.name}))`),
+	],
+);
 
 // The canonical record for one SKU. Listings on every channel map onto this.
 export const products = pgTable(
@@ -115,7 +125,13 @@ export const products = pgTable(
 		}),
 		// What sets this apart within its group, e.g. "12 x 9 x 2".
 		variantName: text(),
+		// An http(s) address, or /products/photo/<id> for one uploaded here
+		// (productPhotos).
 		imageUrl: text(),
+		// The photo (or its absence) is someone's choice: syncs never fill it
+		// in. Refreshing from the listing, asked for, takes it back to the
+		// listing's. Rules live in src/products/image.ts.
+		imageByHand: boolean().notNull().default(false),
 		// Free-form type for filtering and reports, e.g. "Flat Box".
 		category: text(),
 		// UPC/EAN. Unique so a scan finds exactly one product.
@@ -172,10 +188,19 @@ export const products = pgTable(
 		wholeSetOfId: integer().references((): AnyPgColumn => products.id, {
 			onDelete: "set null",
 		}),
+		// Set once it was merged into another product (src/products/merge):
+		// it's archived, its SKU is that product's alias, and stock posted to
+		// it lands there. Always the end of the chain, never a product that
+		// was merged itself.
+		mergedIntoId: integer().references((): AnyPgColumn => products.id),
 		createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
 	},
 	(t) => [
 		index("products_group_idx").on(t.groupId),
+		// Two variants of one group can't go by the same label, in any capitals.
+		uniqueIndex("products_group_variant_idx")
+			.on(t.groupId, sql`lower(${t.variantName})`)
+			.where(sql`${t.variantName} is not null`),
 		uniqueIndex("products_whole_set_of_idx").on(t.wholeSetOfId),
 		check(
 			"products_whole_set_is_kit",
@@ -214,6 +239,11 @@ export const products = pgTable(
 			sql`${t.unitCostUpdatedAt} is null or ${t.unitCost} is not null`,
 		),
 		check(
+			"products_merged_is_archived",
+			sql`${t.mergedIntoId} is null or (${t.archivedAt} is not null and ${t.mergedIntoId} <> ${t.id})`,
+		),
+		index("products_merged_into_idx").on(t.mergedIntoId),
+		check(
 			"products_stock_range",
 			sql`(${t.minStock} is null and ${t.maxStock} is null) or (${t.minStock} is not null and ${t.maxStock} is not null and ${t.minStock} >= 0 and ${t.maxStock} > ${t.minStock})`,
 		),
@@ -221,14 +251,22 @@ export const products = pgTable(
 );
 
 // Other seller SKUs that mean this product, e.g. an FBA listing's
-// "ECDT-12KIT-AMZ" for "ECDT-12KIT". Used to suggest listing mappings. An alias
-// must not equal any product SKU; src/import/sumtracker.ts checks this.
-export const productAliases = pgTable("product_aliases", {
-	alias: text().primaryKey(),
-	productId: integer()
-		.notNull()
-		.references(() => products.id),
-});
+// "ECDT-12KIT-AMZ" for "ECDT-12KIT", or its SKU before a rename. Matched in
+// any capitals. A SKU, in any capitals, names one product as its SKU or as
+// an alias: product_aliases_alias_key keeps aliases apart, and the
+// sku_namespace triggers (migration 0193) keep aliases and SKUs apart.
+export const productAliases = pgTable(
+	"product_aliases",
+	{
+		alias: text().primaryKey(),
+		productId: integer()
+			.notNull()
+			.references(() => products.id),
+	},
+	(t) => [
+		uniqueIndex("product_aliases_alias_key").on(sql`lower(btrim(${t.alias}))`),
+	],
+);
 
 // Recipe for kits and bundles. Which kinds may contain which is enforced in
 // src/inventory/recipes.ts.
@@ -258,6 +296,38 @@ export const productComponents = pgTable(
 	],
 );
 
+// One product merged into another (src/products/merge): what the source
+// had moved to the target, and the source archived, pointing at it.
+// `journal` is every change in the order made, so undoing replays it
+// backwards; `summary` is what the merge reported. `batchId` is the ledger
+// batch that moved the source's stock, if it had any.
+export const productMerges = pgTable(
+	"product_merges",
+	{
+		id: integer().primaryKey().generatedAlwaysAsIdentity(),
+		sourceId: integer()
+			.notNull()
+			.references(() => products.id),
+		targetId: integer()
+			.notNull()
+			.references(() => products.id),
+		// The source's SKU before the merge freed it to be the target's alias.
+		sourceSku: text().notNull(),
+		summary: jsonb().$type<MergeSummary>().notNull(),
+		journal: jsonb().$type<MergeJournal>().notNull(),
+		batchId: uuid(),
+		mergedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+		undoneAt: timestamp({ withTimezone: true }),
+	},
+	(t) => [
+		check("product_merges_two", sql`${t.sourceId} <> ${t.targetId}`),
+		uniqueIndex("product_merges_one_live")
+			.on(t.sourceId)
+			.where(sql`${t.undoneAt} is null`),
+		index("product_merges_target_idx").on(t.targetId),
+	],
+);
+
 export const movementReason = pgEnum("movement_reason", [
 	"receipt",
 	"sale",
@@ -272,6 +342,14 @@ export const movementReason = pgEnum("movement_reason", [
 	// Oversold stock written off as a receipt lands, so the shelf restarts
 	// from 0. Always in the receipt's batch.
 	"oversold_reset",
+	// Units booked under the wrong product, moved to the right one on the
+	// same shelf: one of each, in one batch (src/inventory/product-moves.ts).
+	// Not a count, so never a count variance.
+	"product_move_out",
+	"product_move_in",
+	// A merged product's stock moving onto the product it was merged into
+	// (src/products/merge): neither sold nor lost.
+	"merge",
 ]);
 
 // Append-only. A trigger in the migrations rejects UPDATE and DELETE; fix
@@ -362,6 +440,7 @@ export const costEntryKind = pgEnum("cost_entry_kind", [
 	"kit_build",
 	"kit_break",
 	"undo",
+	"merge",
 ]);
 
 // Append-only history of every product's average cost (src/inventory/
@@ -631,6 +710,16 @@ export const listings = pgTable(
 		productType: text(),
 		vendor: text(),
 		status: text(),
+		// What the channel shows for it, which refreshing a product from its
+		// listing takes (src/products/refresh.ts): its photo, barcode, and
+		// variant (e.g. "12 x 9 x 2"; null for a product without variants).
+		// Kept only while detailsReported: channels that don't report them
+		// (all but Shopify) leave these null and it false, which is not the
+		// same as a listing with none.
+		imageUrl: text(),
+		barcode: text(),
+		variantTitle: text(),
+		detailsReported: boolean().notNull().default(false),
 		// Null until someone maps it.
 		productId: integer().references(() => products.id),
 		stockPush: jsonb().$type<ListingStockPush>(),
@@ -638,11 +727,132 @@ export const listings = pgTable(
 		// gone from the channel. Cleared if it comes back. Set only by
 		// markGoneListings in src/channels/listings.ts.
 		goneAt: timestamp({ withTimezone: true }),
+		// Set while the channel reports a SKU for this matched listing that
+		// doesn't name its product: when that was seen, and the SKU it had
+		// before (null when it had none). It keeps its product meanwhile and
+		// nothing remaps it until someone decides (src/channels/sku-changes.ts).
+		skuChangedAt: timestamp({ withTimezone: true }),
+		skuChangedFrom: text(),
 		updatedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
 	},
 	(t) => [
 		unique("listings_store_external_id").on(t.storeId, t.externalId),
 		index("listings_product_idx").on(t.productId),
+		check(
+			"listings_details_reported",
+			sql`${t.detailsReported} or (${t.imageUrl} is null and ${t.barcode} is null and ${t.variantTitle} is null)`,
+		),
+		// Only a matched listing can drift from its product.
+		check(
+			"listings_sku_change_matched",
+			sql`${t.skuChangedAt} is null or ${t.productId} is not null`,
+		),
+		check(
+			"listings_sku_change_from_needs_at",
+			sql`${t.skuChangedFrom} is null or ${t.skuChangedAt} is not null`,
+		),
+		// A SKU back to what it was is no change.
+		check(
+			"listings_sku_change_differs",
+			sql`${t.skuChangedAt} is null or lower(nullif(btrim(${t.externalSku}), '')) is distinct from lower(nullif(btrim(${t.skuChangedFrom}), ''))`,
+		),
+		index("listings_sku_changed_idx")
+			.on(t.skuChangedAt)
+			.where(sql`${t.skuChangedAt} is not null`),
+	],
+);
+
+// What src/channels/listing-checks.ts compares a matched listing on: its
+// SKU against its product's, and its title against its product's name.
+export const listingCheck = pgEnum("listing_check", ["sku", "title"]);
+
+// Someone looked at a listing's flag and said it's right. Holds what the
+// listing was then, so the flag comes back once its SKU, title or product
+// changes. Gone with the listing. Who said so is in audit_events.
+export const listingCheckReviews = pgTable(
+	"listing_check_reviews",
+	{
+		listingId: integer()
+			.notNull()
+			.references(() => listings.id, { onDelete: "cascade" }),
+		check: listingCheck().notNull(),
+		productId: integer()
+			.notNull()
+			.references(() => products.id, { onDelete: "cascade" }),
+		externalSku: text(),
+		title: text().notNull(),
+		reviewedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+	},
+	(t) => [primaryKey({ columns: [t.listingId, t.check] })],
+);
+
+// sent: asked of the channel, no answer yet. One left sent means the answer
+// was lost, so the channel may or may not have the new SKU.
+export const listingSkuPushState = pgEnum("listing_sku_push_state", [
+	"sent",
+	"confirmed",
+	"refused",
+]);
+
+// Every SKU change katasync made to a listing on its channel
+// (src/channels/listing-sku-push.ts): the record of what was changed there, and
+// how a sync seeing the new SKU knows katasync made it. Who asked is in
+// audit_events. Kept by store and external ID, so it outlives the listing
+// row.
+export const listingSkuPushes = pgTable(
+	"listing_sku_pushes",
+	{
+		id: integer().primaryKey().generatedAlwaysAsIdentity(),
+		storeId: integer()
+			.notNull()
+			.references(() => stores.id),
+		listingId: integer().references(() => listings.id, {
+			onDelete: "set null",
+		}),
+		externalId: text().notNull(),
+		fromSku: text(),
+		toSku: text().notNull(),
+		// The listing's external ID once the channel took it: the same, except
+		// on eBay, where a listing is keyed by its SKU.
+		toExternalId: text(),
+		// eBay's item ID, which a new SKU doesn't change, written before eBay
+		// is asked: eBay keys a listing by its SKU, so a change whose answer
+		// was lost is found again by its item. Null on other channels.
+		itemId: text(),
+		// The product the listing sold when the change was asked: a sync sees
+		// the new SKU as katasync's only while the listing still sells it.
+		productId: integer().references(() => products.id, {
+			onDelete: "set null",
+		}),
+		state: listingSkuPushState().notNull().default("sent"),
+		// The channel's refusal.
+		error: text(),
+		createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+		settledAt: timestamp({ withTimezone: true }),
+		// When a sync first read the listing after the change. From then on
+		// what the channel shows is the channel's own, so the change can't
+		// pass for a later edit made there to the same SKU. A sent change is
+		// settled by that read.
+		observedAt: timestamp({ withTimezone: true }),
+	},
+	(t) => [
+		index("listing_sku_pushes_external_idx").on(t.storeId, t.externalId),
+		check(
+			"listing_sku_pushes_observed",
+			sql`${t.observedAt} is null or ${t.state} <> 'sent'`,
+		),
+		check(
+			"listing_sku_pushes_settled",
+			sql`(${t.state} = 'sent') = (${t.settledAt} is null)`,
+		),
+		check(
+			"listing_sku_pushes_refused",
+			sql`(${t.state} = 'refused') = (${t.error} is not null)`,
+		),
+		check(
+			"listing_sku_pushes_confirmed",
+			sql`(${t.state} = 'confirmed') = (${t.toExternalId} is not null)`,
+		),
 	],
 );
 
@@ -1908,38 +2118,84 @@ export const shipmentAdjustments = pgTable(
 	],
 );
 
+// What a supplier's spend tiers count: the year starting on the first of
+// its tierYearStartMonth (1 is a calendar year), or the last 12 months.
+export const supplierTierPeriod = pgEnum("supplier_tier_period", [
+	"year",
+	"rolling",
+]);
+
 // A company we buy from. `code` is the short name Sumtracker used, e.g. "CANAM".
-export const suppliers = pgTable("suppliers", {
-	id: integer().primaryKey().generatedAlwaysAsIdentity(),
-	code: text().notNull().unique(),
-	name: text().notNull(),
-	phone: text(),
-	address1: text(),
-	address2: text(),
-	city: text(),
-	region: text(),
-	postalCode: text(),
-	country: text(),
-	paymentTerms: text(),
-	// For us only, e.g. "Free shipping over $1500".
-	notes: text(),
-	// Printed on every PO sent to them.
-	poNotes: text(),
-	// Days from sending a PO to it arriving. Stock is reordered early enough to
-	// last that long.
-	leadTimeDays: integer().notNull().default(14),
-	// Days of sales each PO should cover once it arrives. Longer means bigger,
-	// rarer orders.
-	coverDays: integer().notNull().default(30),
-	// Spend threshold: a suggested PO counts as ready once its total reaches
-	// this, e.g. their free-shipping minimum. Under it, it still shows once
-	// waiting would lose profit. 0 means ready as soon as anything needs
-	// ordering.
-	minimumOrder: numeric({ precision: 12, scale: 2, mode: "number" })
-		.notNull()
-		.default(0),
-	createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
-});
+export const suppliers = pgTable(
+	"suppliers",
+	{
+		id: integer().primaryKey().generatedAlwaysAsIdentity(),
+		code: text().notNull().unique(),
+		name: text().notNull(),
+		phone: text(),
+		address1: text(),
+		address2: text(),
+		city: text(),
+		region: text(),
+		postalCode: text(),
+		country: text(),
+		paymentTerms: text(),
+		// For us only, e.g. "Free shipping over $1500".
+		notes: text(),
+		// Printed on every PO sent to them.
+		poNotes: text(),
+		// Days from sending a PO to it arriving. Stock is reordered early enough to
+		// last that long.
+		leadTimeDays: integer().notNull().default(14),
+		// Days of sales each PO should cover once it arrives. Longer means bigger,
+		// rarer orders.
+		coverDays: integer().notNull().default(30),
+		// Spend threshold: a suggested PO counts as ready once its total reaches
+		// this, e.g. their free-shipping minimum. Under it, it still shows once
+		// waiting would lose profit. 0 means ready as soon as anything needs
+		// ordering.
+		minimumOrder: numeric({ precision: 12, scale: 2, mode: "number" })
+			.notNull()
+			.default(0),
+		// The period its spend tiers (supplierSpendTiers) are reached in. A
+		// year has a first month; rolling has none. Rules live in
+		// src/purchasing/tier-spend.ts.
+		tierPeriod: supplierTierPeriod().notNull().default("year"),
+		tierYearStartMonth: smallint().default(1),
+		createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+	},
+	(t) => [
+		check(
+			"suppliers_tier_year_start",
+			sql`case ${t.tierPeriod} when 'year' then ${t.tierYearStartMonth} between 1 and 12 else ${t.tierYearStartMonth} is null end`,
+		),
+	],
+);
+
+// A supplier's spend thresholds, e.g. Gold at $80,000 a year: what its
+// dealer program gives for buying that much in its tier period. Rules live
+// in src/purchasing/tier-spend.ts.
+export const supplierSpendTiers = pgTable(
+	"supplier_spend_tiers",
+	{
+		id: integer().primaryKey().generatedAlwaysAsIdentity(),
+		supplierId: integer()
+			.notNull()
+			.references(() => suppliers.id, { onDelete: "cascade" }),
+		name: text().notNull(),
+		// USD to spend in the period.
+		amount: numeric({ precision: 12, scale: 2, mode: "number" }).notNull(),
+	},
+	(t) => [
+		uniqueIndex("supplier_spend_tiers_name").on(
+			t.supplierId,
+			sql`lower(${t.name})`,
+		),
+		unique("supplier_spend_tiers_amount").on(t.supplierId, t.amount),
+		check("supplier_spend_tiers_name_not_blank", sql`btrim(${t.name}) <> ''`),
+		check("supplier_spend_tiers_amount_positive", sql`${t.amount} > 0`),
+	],
+);
 
 // Who a supplier's emails go to. Every PO and damage report goes to all of
 // them in one message. Rules live in src/purchasing/contacts.ts.
@@ -2016,6 +2272,30 @@ export const catalogPhotos = pgTable(
 		),
 		check(
 			"catalog_photos_size",
+			sql`octet_length(${t.data}) between 1 and 2000000`,
+		),
+	],
+);
+
+// Product photos uploaded here, as uploaded and shrunk: JPEG, PNG, or
+// WebP, checked by their bytes. A product shows one by its imageUrl
+// (/products/photo/<id>). Never change, so browsers keep them, and old ones
+// stay, so undo can put one back.
+export const productPhotos = pgTable(
+	"product_photos",
+	{
+		id: integer().primaryKey().generatedAlwaysAsIdentity(),
+		contentType: text().notNull(),
+		data: bytea().notNull(),
+		createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+	},
+	(t) => [
+		check(
+			"product_photos_type",
+			sql`${t.contentType} in ('image/jpeg', 'image/png', 'image/webp')`,
+		),
+		check(
+			"product_photos_size",
 			sql`octet_length(${t.data}) between 1 and 2000000`,
 		),
 	],
@@ -2142,6 +2422,91 @@ export const supplierUnavailable = pgTable(
 	(t) => [
 		primaryKey({ columns: [t.supplierId, t.productId] }),
 		index("supplier_unavailable_product_idx").on(t.productId),
+	],
+);
+
+// A supplier price list applied to its terms (productSuppliers) in one go:
+// which list it was (tier, e.g. "Dealer"), and when it was undone. Its
+// changes say what each product's terms were before and after, so it can be
+// undone as one, and show which list a product's price came from. Rules
+// live in src/purchasing/price-lists.ts.
+export const priceListImports = pgTable(
+	"price_list_imports",
+	{
+		id: integer().primaryKey().generatedAlwaysAsIdentity(),
+		supplierId: integer()
+			.notNull()
+			.references(() => suppliers.id, { onDelete: "cascade" }),
+		tier: text(),
+		// Where the list came from, e.g. its file name.
+		source: text(),
+		createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+		undoneAt: timestamp({ withTimezone: true }),
+	},
+	(t) => [
+		index("price_list_imports_supplier_idx").on(t.supplierId),
+		check(
+			"price_list_imports_tier_not_blank",
+			sql`${t.tier} is null or btrim(${t.tier}) <> ''`,
+		),
+		check(
+			"price_list_imports_source_not_blank",
+			sql`${t.source} is null or btrim(${t.source}) <> ''`,
+		),
+	],
+);
+
+// One product's terms an import changed: its part number, price per
+// purchase unit, or both, as they were and as the list set them.
+export const priceListChanges = pgTable(
+	"price_list_changes",
+	{
+		importId: integer()
+			.notNull()
+			.references(() => priceListImports.id, { onDelete: "cascade" }),
+		productId: integer()
+			.notNull()
+			.references(() => products.id),
+		supplierSkuBefore: text(),
+		supplierSkuAfter: text(),
+		costBefore: numeric({ precision: 12, scale: 4, mode: "number" }),
+		costAfter: numeric({ precision: 12, scale: 4, mode: "number" }),
+	},
+	(t) => [
+		primaryKey({ columns: [t.importId, t.productId] }),
+		index("price_list_changes_product_idx").on(t.productId),
+		check(
+			"price_list_changes_something",
+			sql`${t.supplierSkuBefore} is distinct from ${t.supplierSkuAfter} or ${t.costBefore} is distinct from ${t.costAfter}`,
+		),
+	],
+);
+
+// A draft line an import moved to the new price, at the price it had and
+// the one it was given, so undoing the import moves back only these, and
+// only while each is still at that price.
+export const priceListDraftLines = pgTable(
+	"price_list_draft_lines",
+	{
+		importId: integer()
+			.notNull()
+			.references(() => priceListImports.id, { onDelete: "cascade" }),
+		// Taken off the draft, it has nothing to move back.
+		lineId: integer()
+			.notNull()
+			.references((): AnyPgColumn => purchaseOrderLines.id, {
+				onDelete: "cascade",
+			}),
+		costBefore: numeric({ precision: 12, scale: 4, mode: "number" }),
+		costAfter: numeric({ precision: 12, scale: 4, mode: "number" }),
+	},
+	(t) => [
+		primaryKey({ columns: [t.importId, t.lineId] }),
+		index("price_list_draft_lines_line_idx").on(t.lineId),
+		check(
+			"price_list_draft_lines_moved",
+			sql`${t.costBefore} is distinct from ${t.costAfter}`,
+		),
 	],
 );
 
@@ -3094,6 +3459,17 @@ export const damagePhotoUploads = pgTable("damage_photo_uploads", {
 	damageId: integer()
 		.notNull()
 		.references(() => purchaseOrderDamages.id, { onDelete: "cascade" }),
+	expiresAt: timestamp({ withTimezone: true }).notNull(),
+});
+
+// A link that sets one product's photo without a session, for Claude to
+// upload from its shell (product_image_upload_link). Only the token's
+// SHA-256 is kept.
+export const productPhotoUploads = pgTable("product_photo_uploads", {
+	tokenHash: text().primaryKey(),
+	productId: integer()
+		.notNull()
+		.references(() => products.id, { onDelete: "cascade" }),
 	expiresAt: timestamp({ withTimezone: true }).notNull(),
 });
 

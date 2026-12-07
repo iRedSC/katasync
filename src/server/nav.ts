@@ -1,5 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { countWaiting } from "#/buyers/threads";
+import { countListingsToFix } from "#/channels/listing-checks";
 import { countUnmatched } from "#/channels/unmatched";
 import { getDb } from "#/db/client";
 import { diagnosticsAttention } from "#/diagnostics/overview";
@@ -24,6 +25,7 @@ export const getNavCounts = createServerFn({ method: "GET" }).handler(
 			importantMail,
 			due,
 			unmatched,
+			toFix,
 			attention,
 			atRisk,
 			buyers,
@@ -36,6 +38,7 @@ export const getNavCounts = createServerFn({ method: "GET" }).handler(
 			countImportant(db),
 			countCountsDue(db),
 			countUnmatched(db),
+			countListingsToFix(db),
 			diagnosticsAttention(db),
 			countAtRisk(db),
 			countWaiting(db, null),
@@ -55,7 +58,9 @@ export const getNavCounts = createServerFn({ method: "GET" }).handler(
 			// buyer waiting is, since the marketplace's clock is running.
 			criticalMail: buyers + importantMail.critical,
 			countsDue: due,
-			unmatched,
+			// Listings needing someone: unmatched ones, and matched ones whose
+			// channel SKU changed or that disagree with their product.
+			unmatched: unmatched + toFix,
 			attention,
 			atRisk,
 			// Tools in the shop not fixed yet.

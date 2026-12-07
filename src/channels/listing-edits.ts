@@ -4,6 +4,7 @@ import { listings, orderLines, orders, products, stores } from "#/db/schema";
 import { LedgerError } from "#/inventory/ledger";
 import { applyListingsToOrders } from "#/orders/remap";
 import { isMatched, lockListings, mapListings } from "./listing-claims";
+import { noSkuChange } from "./listing-sku";
 import { autoMapListings } from "./listings";
 import { stockLocations } from "./stores";
 import { awaitingProduct } from "./unmatched";
@@ -44,7 +45,7 @@ export async function unlinkListings(db: Db, listingIds: number[]) {
 		const before = await linkedListings(tx, listingIds);
 		await tx
 			.update(listings)
-			.set({ productId: null })
+			.set({ productId: null, ...noSkuChange })
 			.where(inArray(listings.id, listingIds));
 		const rematched = await autoMapListings(tx);
 		const after = await tx

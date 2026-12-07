@@ -11,6 +11,7 @@ import {
 import { postMovements } from "#/inventory/ledger";
 import { posLocation } from "#/inventory/locations";
 import { setRecipe } from "#/inventory/recipes";
+import { skuKey } from "#/products/sku";
 
 // One-time import of a Sumtracker export (products.csv, bundles.csv,
 // stock-levels.csv). Build the plan first, review its warnings, then apply it
@@ -98,6 +99,16 @@ export function planSumtrackerImport(files: {
 	const bySku = new Map(active.map((r) => [r.sku, r]));
 	if (bySku.size !== active.length)
 		errors.push("products.csv has duplicate SKUs");
+	// One SKU in any capitals names one product, as a SKU or an alias.
+	const byKey = new Map<string, string>();
+	for (const r of active) {
+		const twin = byKey.get(skuKey(r.sku));
+		if (twin !== undefined && twin !== r.sku)
+			errors.push(
+				`products.csv has ${r.sku} and ${twin}, one SKU in different capitals`,
+			);
+		byKey.set(skuKey(r.sku), r.sku);
+	}
 
 	const aliases: ImportPlan["aliases"] = [];
 	for (const row of active) {

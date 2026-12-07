@@ -13,12 +13,20 @@ import {
 	registerInvoiceReadTools,
 	registerInvoiceTools,
 } from "./server/invoice-tools";
-import { registerListingTools } from "./server/listing-tools";
+import {
+	LISTING_READ_TOOLS,
+	registerListingReadTools,
+	registerListingTools,
+} from "./server/listing-tools";
 import {
 	registerMailRuleReadTools,
 	registerMailRuleWriteTools,
 } from "./server/mail-rule-tools";
 import { registerMarketTools } from "./server/market-tools";
+import {
+	registerPriceListReadTools,
+	registerPriceListTools,
+} from "./server/price-list-tools";
 import { registerProductTools } from "./server/product-tools";
 import { registerPurchasingTools } from "./server/purchasing-tools";
 import { registerReadTools } from "./server/read-tools";
@@ -60,6 +68,7 @@ export const READ_TOOLS = new Set([
 	"match_invoice",
 	"po_payables",
 	"unmatched_listings",
+	"listing_sku_changes",
 	"suggest_matches",
 	"refill_suggestions",
 	"get_transfer",
@@ -73,7 +82,10 @@ export const READ_TOOLS = new Set([
 	"read_marketplace_email",
 	"mail_rules",
 	"email_templates",
+	"preview_price_list",
+	"supplier_tier_spend",
 	...REPAIR_READ_TOOLS,
+	...LISTING_READ_TOOLS,
 ]);
 
 export function buildServer(db: Db, access: { canWrite: boolean }) {
@@ -91,6 +103,8 @@ export function buildServer(db: Db, access: { canWrite: boolean }) {
 	registerMailRuleReadTools(server, db);
 	registerSettingsReadTools(server, db);
 	registerRepairReadTools(server, db);
+	registerPriceListReadTools(server, db);
+	registerListingReadTools(server, db);
 	if (access.canWrite) registerWriteTools(server, db);
 	return server;
 }
@@ -101,6 +115,7 @@ function registerWriteTools(server: McpServer, db: Db) {
 	registerPurchasingTools(server, db);
 	registerInvoiceTools(server, db);
 	registerSupplierTools(server, db);
+	registerPriceListTools(server, db);
 	registerCatalogTools(server, db);
 	registerListingTools(server, db);
 	registerStockTools(server, db);

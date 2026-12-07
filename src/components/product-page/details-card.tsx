@@ -1,3 +1,4 @@
+import { useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useRef, useState } from "react";
 import { Card } from "#/components/page";
 import {
@@ -14,6 +15,7 @@ import { offerUndo } from "#/lib/undo";
 import { cn } from "#/lib/utils";
 import type { ProductDetail } from "#/server/catalog";
 import { updateProduct } from "#/server/catalog/product-edits";
+import { renameSku, undoRenameSku } from "#/server/catalog/sku-changes";
 import { AerosolToggle, InsureToggle } from "./flag-toggles";
 
 type Product = ProductDetail["product"];
@@ -34,6 +36,10 @@ function applied(p: Product, e: Edit): Product {
 	if (e.variantName !== undefined) next.variantName = text(e.variantName);
 	if (e.category !== undefined) next.category = text(e.category);
 	if (e.barcode !== undefined) next.barcode = text(e.barcode);
+	if (e.imageUrl !== undefined) {
+		next.imageUrl = e.imageUrl?.trim() || null;
+		next.imageByHand = e.imageByHand ?? true;
+	}
 	if (e.unitCost !== undefined) {
 		next.unitCost = e.unitCost;
 		next.unitCostUpdatedAt =
@@ -60,6 +66,8 @@ function reverse(p: Product, e: Edit): Edit {
 		variantName: p.variantName,
 		category: p.category,
 		barcode: p.barcode,
+		imageUrl: p.imageUrl,
+		imageByHand: p.imageByHand,
 		unitCost: p.unitCost,
 		weightOz: p.weightGrams === null ? null : p.weightGrams / GRAMS_PER_OUNCE,
 		lengthIn: inch(p.lengthMm),
@@ -71,6 +79,8 @@ function reverse(p: Product, e: Edit): Edit {
 			.filter((k) => k !== "unitCostSetAt")
 			.map((k) => [k, was[k as keyof typeof was]]),
 	) as Edit;
+	// A photo goes back as chosen by hand or not, as it was.
+	if (e.imageUrl !== undefined) back.imageByHand = p.imageByHand;
 	// A cost put back keeps the day it was set.
 	if (back.unitCost != null && p.unitCostUpdatedAt)
 		back.unitCostSetAt = new Date(p.unitCostUpdatedAt).toISOString();
@@ -527,5 +537,62 @@ export function VariantField({ p }: { p: Product }) {
 				{p.variantName ?? <span className="text-link">+ Variant name</span>}
 			</Value>
 		</p>
+	);
+}
+
+// Gives the product a new SKU, then opens it under that SKU. Its history
+// stays, and the old SKU keeps finding it as an alias. Undo puts both back.
+async function renameTo(
+	p: Product,
+	sku: string,
+	open: (sku: string) => Promise<void>,
+) {
+	const label = `SKU of ${p.sku}`;
+	const r = await optimism.change({
+		label,
+		patch: productData.patch(p.id, (d) => ({
+			...d,
+			product: { ...d.product, sku },
+		})),
+		send: () => renameSku({ data: { productId: p.id, sku } }),
+	});
+	if (!r) return;
+	const rename = r.value;
+	await open(rename.sku);
+	offerUndo(`${rename.was} is now ${rename.sku}`, {
+		tone: "success",
+		undo: async () => {
+			const back = await optimism.change({
+				label,
+				patch: productData.patch(p.id, (d) => ({
+					...d,
+					product: { ...d.product, sku: rename.was },
+				})),
+				send: () => undoRenameSku({ data: rename }),
+			});
+			if (!back) return null;
+			await open(rename.was);
+			return `${rename.was} put back`;
+		},
+	});
+}
+
+// The SKU, typed over in place like the name.
+export function SkuField({ p }: { p: Product }) {
+	const [editing, setEditing] = useState(false);
+	const navigate = useNavigate();
+	const open = (sku: string) =>
+		navigate({ to: "/products/$sku", params: { sku }, replace: true });
+	return editing ? (
+		<InlineInput
+			initial={p.sku}
+			label="SKU"
+			parse={(t) => (t.trim() ? { value: t.trim() } : null)}
+			onSave={(sku) => renameTo(p, sku, open)}
+			onDone={() => setEditing(false)}
+			className="w-56"
+		/>
+	) : (
+		<Value onEdit={() => setEditing(true)}>{p.sku}</Value>
 	);
 }

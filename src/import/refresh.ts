@@ -18,6 +18,7 @@ import { postMovements, requestCounts } from "#/inventory/ledger";
 import { markNotCounted } from "#/inventory/not-counted";
 import { setRecipe } from "#/inventory/recipes";
 import { takeStock } from "#/orders/ingest";
+import { skuKey } from "#/products/sku";
 import { deleteDraft } from "#/purchasing/orders/delete-draft";
 import { lockForEdit } from "#/purchasing/orders/lock";
 import type { ImportPlan } from "./sumtracker";
@@ -151,8 +152,29 @@ export async function refreshFromSumtracker(
 			groupIds.set(g.name, row.id);
 		}
 
+		// Every SKU is looked up by skuKey, in any capitals, as a listing's or
+		// order's is: one SKU names one product (sku_namespace in 0193).
+		const seen = new Map<string, string>();
+		for (const p of plan.products) {
+			const twin = seen.get(skuKey(p.sku));
+			if (twin !== undefined)
+				throw new Error(
+					`The export has ${twin} and ${p.sku}, one SKU in different capitals. Nothing changed.`,
+				);
+			seen.set(skuKey(p.sku), p.sku);
+		}
 		const existing = await tx.select().from(products);
-		const bySku = new Map(existing.map((p) => [p.sku, p]));
+		const bySku = new Map(existing.map((p) => [skuKey(p.sku), p]));
+		// A product renamed here keeps its old SKU as an alias; the export,
+		// which still has the old one, refreshes it rather than adding it
+		// again, and never renames it back. One renamed only in capitals is
+		// found by its SKU.
+		const byId = new Map(existing.map((p) => [p.id, p]));
+		for (const a of await tx.select().from(productAliases)) {
+			const owner = byId.get(a.productId);
+			if (owner && !bySku.has(skuKey(a.alias)))
+				bySku.set(skuKey(a.alias), owner);
+		}
 		const barcodeOwner = new Map(
 			existing.flatMap((p) => (p.barcode ? [[p.barcode, p.sku]] : [])),
 		);
@@ -162,19 +184,23 @@ export async function refreshFromSumtracker(
 		for (const { groupName, ...p } of plan.products) {
 			const groupId = groupName === null ? null : groupIds.get(groupName);
 			// A barcode another product already has stays where it is.
+			const ours = bySku.get(skuKey(p.sku))?.sku ?? p.sku;
 			const barcode =
-				p.barcode && (barcodeOwner.get(p.barcode) ?? p.sku) === p.sku
+				p.barcode && (barcodeOwner.get(p.barcode) ?? ours) === ours
 					? p.barcode
 					: null;
 			if (p.barcode && !barcode)
 				problems.push(
 					`${p.sku}: barcode ${p.barcode} is already on ${barcodeOwner.get(p.barcode)}; left off`,
 				);
-			const was = bySku.get(p.sku);
+			const was = bySku.get(skuKey(p.sku));
 			if (!was) {
-				await tx
-					.insert(products)
-					.values({ ...p, barcode, groupId: groupId ?? null });
+				await tx.insert(products).values({
+					...p,
+					sku: p.sku.trim(),
+					barcode,
+					groupId: groupId ?? null,
+				});
 				if (barcode) barcodeOwner.set(barcode, p.sku);
 				added.push(p.sku);
 				continue;
@@ -200,7 +226,7 @@ export async function refreshFromSumtracker(
 				Object.entries(next).some(([k, v]) => was[k as keyof typeof was] !== v)
 			) {
 				await tx.update(products).set(next).where(eq(products.id, was.id));
-				if (barcode) barcodeOwner.set(barcode, p.sku);
+				if (barcode) barcodeOwner.set(barcode, was.sku);
 				updated++;
 			}
 		}
@@ -208,10 +234,11 @@ export async function refreshFromSumtracker(
 		const ids = new Map(
 			(
 				await tx.select({ id: products.id, sku: products.sku }).from(products)
-			).map((p) => [p.sku, p.id]),
+			).map((p) => [skuKey(p.sku), p.id]),
 		);
+		for (const [key, p] of bySku) if (!ids.has(key)) ids.set(key, p.id);
 		const idOf = (sku: string) => {
-			const id = ids.get(sku);
+			const id = ids.get(skuKey(sku));
 			if (id === undefined) throw new Error(`No product ${sku}`);
 			return id;
 		};
@@ -221,23 +248,32 @@ export async function refreshFromSumtracker(
 				idOf(bundle),
 				parts.map((c) => ({ productId: idOf(c.sku), quantity: c.quantity })),
 			);
-		if (plan.aliases.length > 0)
-			await tx
-				.insert(productAliases)
-				.values(
-					plan.aliases.map((a) => ({ alias: a.alias, productId: idOf(a.sku) })),
-				)
-				.onConflictDoNothing();
+		// An alias the SKU or alias of a product here already is stays as it
+		// is: its own is nothing new, and another's is that product's.
+		const aliases = plan.aliases.flatMap((a) => {
+			const productId = idOf(a.sku);
+			const holder = ids.get(skuKey(a.alias));
+			if (holder === undefined) {
+				ids.set(skuKey(a.alias), productId);
+				return [{ alias: a.alias.trim(), productId }];
+			}
+			if (holder !== productId)
+				problems.push(
+					`Alias ${a.alias} of ${a.sku}: it's ${byId.get(holder)?.sku ?? a.alias}'s already; left as it is`,
+				);
+			return [];
+		});
+		if (aliases.length > 0) await tx.insert(productAliases).values(aliases);
 
 		// Sumtracker is where close-at was set, so it's taken as the export has
 		// it, cleared where the export has none.
 		for (const s of plan.shelves) {
-			const was = bySku.get(s.sku);
+			const was = bySku.get(skuKey(s.sku));
 			if (!was || was.closeAt !== s.closeAt)
 				await tx
 					.update(products)
 					.set({ closeAt: s.closeAt })
-					.where(eq(products.sku, s.sku));
+					.where(eq(products.id, idOf(s.sku)));
 		}
 
 		// What could be sold at the export: what's on the shelf less what's
@@ -299,7 +335,7 @@ export async function refreshFromSumtracker(
 		}
 
 		const unknown = [...options.unlimited, ...options.countFirst].filter(
-			(s) => !ids.has(s),
+			(s) => !ids.has(skuKey(s)),
 		);
 		if (unknown.length > 0)
 			throw new Error(
@@ -313,12 +349,12 @@ export async function refreshFromSumtracker(
 			.filter((id) => !unlimitedSet.has(id));
 		await requestCounts(tx, { productIds: toCount, locationId: location });
 
-		const planned = new Set(plan.products.map((p) => p.sku));
+		const planned = new Set(plan.products.map((p) => idOf(p.sku)));
 
 		return {
 			updated,
 			added,
-			untouched: existing.filter((p) => !planned.has(p.sku)).map((p) => p.sku),
+			untouched: existing.filter((p) => !planned.has(p.id)).map((p) => p.sku),
 			openingStock: plan.openingStock.length,
 			salesRetaken,
 			problems,

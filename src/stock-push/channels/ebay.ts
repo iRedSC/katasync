@@ -103,7 +103,7 @@ export function ebayStockFound(places: Place[]): Found<Target> {
 	};
 }
 
-async function trading(call: string, body: string) {
+export async function trading(call: string, body: string) {
 	const response = await fetch(`${API}/ws/api.dll`, {
 		method: "POST",
 		headers: {

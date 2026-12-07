@@ -2,29 +2,27 @@ import { createServerFn } from "@tanstack/react-start";
 import { type } from "arktype";
 import { sql } from "drizzle-orm";
 import { getDb } from "#/db/client";
-import { locations, products, stores } from "#/db/schema";
+import { locations, productGroups, products, stores } from "#/db/schema";
 import { setPosLocation } from "#/inventory/locations";
-import { carried } from "#/products/archive";
-import { isPart } from "#/products/parts";
+import { productIndex } from "#/products/product-index";
 
 export const listProductIndex = createServerFn({ method: "GET" }).handler(
+	async () => productIndex(getDb()),
+);
+
+// Every variant group with how many products it has, for picking one.
+export const listVariantGroups = createServerFn({ method: "GET" }).handler(
 	async () =>
 		getDb()
 			.select({
-				id: products.id,
-				sku: products.sku,
-				name: products.name,
-				kind: products.kind,
-				variantName: products.variantName,
-				imageUrl: products.imageUrl,
-				part: isPart,
-				// A tool set's boxed sets (src/inventory/whole-sets.ts): found by
-				// search, never offered as a match or a part.
-				wholeSet: sql<boolean>`${products.wholeSetOfId} is not null`,
+				id: productGroups.id,
+				name: productGroups.name,
+				members: sql<number>`count(${products.id})::int`,
 			})
-			.from(products)
-			.where(carried)
-			.orderBy(products.sku),
+			.from(productGroups)
+			.innerJoin(products, sql`${products.groupId} = ${productGroups.id}`)
+			.groupBy(productGroups.id)
+			.orderBy(productGroups.name),
 );
 
 export const listLocations = createServerFn({ method: "GET" }).handler(
