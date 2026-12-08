@@ -6,7 +6,11 @@ import { Card, EmptyState, Page } from "#/components/page";
 import { PROFIT_DEFAULTS, ProfitViews } from "#/components/profit-nav";
 import { itemsData } from "#/components/profit-page/items-store";
 import { Row } from "#/components/profit-page/row";
-import { type ProfitChip, profitSearch } from "#/components/profit-page/search";
+import {
+	type Flag,
+	type ProfitChip,
+	profitSearch,
+} from "#/components/profit-page/search";
 import { Th } from "#/components/profit-page/sort-header";
 import {
 	PROFIT_SORTS,
@@ -97,6 +101,34 @@ function Items() {
 		]);
 	useHotkeys({ "/": () => input.current?.focus() });
 
+	// A figure in the summary filters to what it counts, and again lets go.
+	const flags = useMemo(
+		() =>
+			new Set(
+				others
+					.filter((c) => c.field === "flag" && !c.exclude)
+					.map((c) => c.value),
+			),
+		[others],
+	);
+	function toggleFlag(flag: Flag) {
+		setChips(
+			flags.has(flag)
+				? chips.filter((c) => !(c.field === "flag" && c.value === flag))
+				: [
+						...chips,
+						{ field: "flag", value: flag, exclude: false, exact: true },
+					],
+		);
+	}
+	// Every sale of a product over the stretch its row's history covers.
+	function showProduct(sku: string) {
+		setText(sku);
+		setLimit(PAGE);
+		navigate({ search: { period: "last_90_days" } });
+		input.current?.scrollIntoView({ block: "center", behavior: "smooth" });
+	}
+
 	return (
 		<Page
 			title="Profit"
@@ -116,7 +148,12 @@ function Items() {
 					{loaded.unshipped === 1 ? "it ships" : "they ship"}.
 				</p>
 			)}
-			<Summary items={shown} cut={loaded.cut} />
+			<Summary
+				items={shown}
+				cut={loaded.cut}
+				flags={flags}
+				onFlag={toggleFlag}
+			/>
 			<Card flush className="overflow-visible">
 				<FilterBar
 					search={profitSearch}
@@ -177,7 +214,12 @@ function Items() {
 							</thead>
 							<tbody>
 								{shown.slice(0, limit).map((i) => (
-									<Row key={i.lineId} item={i} range={range} />
+									<Row
+										key={i.lineId}
+										item={i}
+										range={range}
+										onShowProduct={showProduct}
+									/>
 								))}
 							</tbody>
 						</table>
