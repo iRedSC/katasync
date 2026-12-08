@@ -1,15 +1,13 @@
 import { timingSafeEqual } from "node:crypto";
 import { createFileRoute } from "@tanstack/react-router";
+import { lookBackMs } from "#/lib/cron-cadence";
 
-// Every five minutes (vercel.json), asks Amazon or eBay, which send katasync
+// Every five minutes by day and hourly overnight (vercel.json, src/lib/cron-cadence.ts), asks Amazon or eBay, which send katasync
 // no order webhooks, whether any order we ship came in or changed lately. Only
 // a yes wakes the database, for a sync pass that takes the stock and pushes it
 // to every channel (src/stock-push/on-change.ts). A quiet stretch costs no
 // database time; the four-hourly pass still catches anything this misses.
 // Signed with `Authorization: Bearer $CRON_SECRET` like the other crons.
-
-// Longer than the cron's interval, so a late run doesn't leave a gap.
-const LOOK_BACK_MS = 7 * 60 * 1000;
 
 function fromVercel(request: Request) {
 	const secret = process.env.CRON_SECRET;
@@ -40,7 +38,12 @@ export const Route = createFileRoute("/api/cron/orders/$channel")({
 				const missing = missingEnv(channelEnv[channel]);
 				if (missing.length > 0)
 					return Response.json({ skipped: `set ${missing.join(", ")}` });
-				if (!(await hasNewOrders(channel, new Date(Date.now() - LOOK_BACK_MS))))
+				if (
+					!(await hasNewOrders(
+						channel,
+						new Date(Date.now() - lookBackMs(new URL(request.url))),
+					))
+				)
 					return Response.json({ quiet: true });
 				const [{ syncPassAlone }, { getDb }] = await Promise.all([
 					import("#/channels/sync"),

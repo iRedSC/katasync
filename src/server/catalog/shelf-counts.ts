@@ -3,7 +3,7 @@ import { type } from "arktype";
 import { eq } from "drizzle-orm";
 import { getDb } from "#/db/client";
 import { locations, products, stockLevels } from "#/db/schema";
-import { abcClasses } from "#/inventory/abc";
+import { recentAbcClasses } from "#/inventory/abc";
 import { requestProductCounts } from "#/inventory/count-requests";
 import { countDue } from "#/inventory/counts-due";
 import {
@@ -105,7 +105,7 @@ export const listCountsDue = createServerFn({ method: "GET" }).handler(
 				.innerJoin(products, eq(products.id, stockLevels.productId))
 				.innerJoin(locations, eq(locations.id, stockLevels.locationId))
 				.where(countDue),
-			abcClasses(db),
+			recentAbcClasses(db),
 		]);
 		const order = { A: 0, B: 1, C: 2 };
 		return shelves

@@ -2,9 +2,9 @@ import { timingSafeEqual } from "node:crypto";
 import { createFileRoute } from "@tanstack/react-router";
 
 // One returns pass of a channel (src/channels/returns-pass.ts), every 15
-// minutes (vercel.json), so a buyer's return or refund request shows within
-// minutes rather than at the next four-hourly sync. The messages and inbox
-// crons keep the database awake anyway. Skips at once if the channel's last
+// minutes by day and hourly overnight (vercel.json), so a buyer's return or refund request shows within
+// minutes rather than at the next four-hourly sync. By day the messages and
+// inbox crons keep the database awake anyway. Skips at once if the channel's last
 // returns pass is still running. Signed with `Authorization: Bearer
 // $CRON_SECRET` like the other crons.
 

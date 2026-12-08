@@ -22,8 +22,10 @@ import {
 	purchaseOrders,
 	suppliers,
 } from "#/db/schema";
+import { RECENT_MS } from "#/inventory/abc";
 import { isOurs } from "#/inventory/locations";
 import { soldByDay } from "#/inventory/sales";
+import { recent } from "#/lib/recent";
 
 // What reorder knows about a product's demand, from the last DEMAND_DAYS.
 //
@@ -156,6 +158,9 @@ export async function setsSoldIn(db: Db, window: DemandWindow) {
 // a receipt that landed in between with a balance that doesn't have it yet.)
 // Days before the ledger's first movement can't be rebuilt, so they count as
 // in stock, which is what demand assumed before this.
+// Forecasts as of a few minutes ago, for pages (see recentAbcClasses).
+export const recentForecasts = recent(RECENT_MS, (db) => forecasts(db));
+
 export async function forecasts(
 	db: Db,
 	now = new Date(),

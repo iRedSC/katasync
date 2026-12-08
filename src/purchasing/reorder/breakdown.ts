@@ -78,7 +78,7 @@ export async function reorderBreakdown(
 	// The same window the forecast's days are read over, so the sales shown
 	// and the explanation for them cover the same orders.
 	const demand = demandWindow(now);
-	const plan = Promise.resolve(options.plan ?? loadPlan(db, now));
+	const plan = Promise.resolve(options.plan ?? loadPlan(db, options.now));
 	const [sold, supply, defaultMin, rows, planned, counted, setsSold, recipes] =
 		await Promise.all([
 			soldInWindow(db, demand),
