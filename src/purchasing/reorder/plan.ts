@@ -1,6 +1,8 @@
 import type { Db } from "#/db/client";
 import { type AbcResult, abcClasses, recentAbcClasses } from "#/inventory/abc";
 import {
+	type DemandWindow,
+	demandWindow,
 	type Forecast,
 	forecasts,
 	type LeadTime,
@@ -14,6 +16,9 @@ import {
 // once and pass it around when several things need it. Without `now` it plans
 // on recent forecasts and classes (src/lib/recent.ts); with one, on fresh ones.
 export type Plan = {
+	// The days the forecasts were read over. Sales read beside a plan read
+	// this window, never one of their own, so they cover the same days.
+	window: DemandWindow;
 	forecasts: Map<number, Forecast>;
 	leadTimes: Map<number, LeadTime>;
 	abc: AbcResult;
@@ -25,11 +30,16 @@ export async function loadPlan(
 	abc?: AbcResult | Promise<AbcResult>,
 ): Promise<Plan> {
 	const [f, l, a] = await Promise.all([
-		now ? forecasts(db, now) : recentForecasts(db),
+		now
+			? forecasts(db, now).then((f) => ({
+					window: demandWindow(now),
+					forecasts: f,
+				}))
+			: recentForecasts(db),
 		leadTimes(db),
 		abc ?? (now ? abcClasses(db, now) : recentAbcClasses(db)),
 	]);
-	return { forecasts: f, leadTimes: l, abc: a };
+	return { ...f, leadTimes: l, abc: a };
 }
 
 // A product's demand and lead time under a plan. Without a supplier it

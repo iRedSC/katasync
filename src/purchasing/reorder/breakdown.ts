@@ -13,7 +13,6 @@ import { isOurs } from "#/inventory/locations";
 import { carried } from "#/products/archive";
 import { cheapestOffers } from "#/purchasing/catalogs";
 import {
-	demandWindow,
 	NO_FORECAST,
 	recentSales,
 	setsSoldIn,
@@ -75,17 +74,16 @@ export async function reorderBreakdown(
 	const { now = new Date(), productIds, from } = options;
 	const cheapestOffer = cheapestOffers(db);
 	if (productIds?.length === 0) return [];
-	// The same window the forecast's days are read over, so the sales shown
-	// and the explanation for them cover the same orders.
-	const demand = demandWindow(now);
-	const plan = Promise.resolve(options.plan ?? loadPlan(db, options.now));
-	const [sold, supply, defaultMin, rows, planned, counted, setsSold, recipes] =
+	const planned = await (options.plan ?? loadPlan(db, options.now));
+	// The window the forecast's days were read over, so the sales shown and
+	// the explanation for them cover the same orders, even when the plan was
+	// kept from before midnight.
+	const demand = planned.window;
+	const [sold, supply, defaultMin, rows, counted, setsSold, recipes] =
 		await Promise.all([
 			soldInWindow(db, demand),
 			// On hand and on order are read together, so they're from one moment.
-			plan.then((planned) =>
-				stockAndArrivals(db, planned.leadTimes, productIds),
-			),
+			stockAndArrivals(db, planned.leadTimes, productIds),
 			// Read here rather than from inventory/stock-range, which imports this
 			// file.
 			db
@@ -147,7 +145,6 @@ export async function reorderBreakdown(
 					),
 				)
 				.orderBy(products.name, products.variantName),
-			plan,
 			// Products counted on any of our own shelves, ever.
 			db
 				.selectDistinct({ productId: stockLevels.productId })

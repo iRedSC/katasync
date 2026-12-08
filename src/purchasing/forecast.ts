@@ -158,8 +158,13 @@ export async function setsSoldIn(db: Db, window: DemandWindow) {
 // a receipt that landed in between with a balance that doesn't have it yet.)
 // Days before the ledger's first movement can't be rebuilt, so they count as
 // in stock, which is what demand assumed before this.
-// Forecasts as of a few minutes ago, for pages (see recentAbcClasses).
-export const recentForecasts = recent(RECENT_MS, (db) => forecasts(db));
+// Forecasts as of a few minutes ago, for pages (see recentAbcClasses), with
+// the window they were read over: one kept past midnight UTC still covers
+// yesterday's window, so whatever is read alongside them has to use it too.
+export const recentForecasts = recent(RECENT_MS, async (db) => {
+	const now = new Date();
+	return { window: demandWindow(now), forecasts: await forecasts(db, now) };
+});
 
 export async function forecasts(
 	db: Db,
