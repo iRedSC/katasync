@@ -8,6 +8,7 @@ import {
 	supplierOffers,
 } from "#/db/schema";
 import { soldByLine } from "#/inventory/sales";
+import { recent } from "#/lib/recent";
 import { carried } from "#/products/archive";
 
 // ABC analysis: which products earn the most. Value is margin over ABC_DAYS:
@@ -82,8 +83,12 @@ export type AbcResult = {
 	days: number;
 };
 
-// Classes for every stocked product. Computed fresh, like reorder suggestions,
-// so it never goes stale.
+// Classes as of a few minutes ago, for pages. A year of margin barely moves in
+// that time, and reading it costs a year of order lines.
+export const RECENT_MS = 5 * 60_000;
+export const recentAbcClasses = recent(RECENT_MS, (db) => abcClasses(db));
+
+// Classes for every stocked product, computed fresh.
 export async function abcClasses(db: Db, now = new Date()): Promise<AbcResult> {
 	const since = new Date(now.getTime() - ABC_DAYS * 86_400_000);
 	// A unit's cost: the supplier's price over the units in their pack if we

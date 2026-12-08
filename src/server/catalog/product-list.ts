@@ -13,7 +13,7 @@ import {
 	supplierOffers,
 	suppliers,
 } from "#/db/schema";
-import { abcClasses } from "#/inventory/abc";
+import { recentAbcClasses } from "#/inventory/abc";
 import { getAvailability } from "#/inventory/availability";
 import { countDue } from "#/inventory/counts-due";
 import { isOurs } from "#/inventory/locations";
@@ -75,8 +75,8 @@ export const listProducts = createServerFn({ method: "GET" }).handler(
 			// of their own (src/inventory/whole-sets.ts).
 			.where(and(carriedOrStocked, isNull(products.wholeSetOfId)))
 			.orderBy(products.name, products.variantName);
-		const ranked = abcClasses(db);
-		const plan = loadPlan(db, new Date(), ranked);
+		const ranked = recentAbcClasses(db);
+		const plan = loadPlan(db, undefined, ranked);
 		const ids = rows.map((r) => r.id);
 		const [
 			available,

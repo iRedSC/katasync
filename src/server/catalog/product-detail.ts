@@ -19,7 +19,7 @@ import {
 	stockLevels,
 	stores,
 } from "#/db/schema";
-import { abcClasses } from "#/inventory/abc";
+import { recentAbcClasses } from "#/inventory/abc";
 import { getAvailability } from "#/inventory/availability";
 import { isOurs } from "#/inventory/locations";
 import { onlineStock } from "#/inventory/online-stock";
@@ -222,7 +222,7 @@ export const getProductDetail = createServerFn({ method: "GET" })
 					[product.id, ...partIds, ...(tied ? [tied.id] : [])],
 					online,
 				),
-				abcClasses(db),
+				recentAbcClasses(db),
 				membershipOf(db, product.id),
 				// Each part on each of our shelves, so assembling a kit offers only
 				// what the shelf can build.

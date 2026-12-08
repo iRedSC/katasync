@@ -22,8 +22,10 @@ import {
 	purchaseOrders,
 	suppliers,
 } from "#/db/schema";
+import { RECENT_MS } from "#/inventory/abc";
 import { isOurs } from "#/inventory/locations";
 import { soldByDay } from "#/inventory/sales";
+import { recent } from "#/lib/recent";
 
 // What reorder knows about a product's demand, from the last DEMAND_DAYS.
 //
@@ -230,6 +232,14 @@ export async function forecasts(
 	}
 	return result;
 }
+
+// Forecasts as of a few minutes ago, for pages (see recentAbcClasses), with
+// the window they were read over: one kept past midnight UTC still covers
+// yesterday's window, so whatever is read alongside them has to use it too.
+export const recentForecasts = recent(RECENT_MS, async (db) => {
+	const now = new Date();
+	return { window: demandWindow(now), forecasts: await forecasts(db, now) };
+});
 
 // A lead time measured from at least this many received POs replaces the
 // supplier's typed one.

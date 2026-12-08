@@ -3,6 +3,7 @@
 // without a database; src/diagnostics/feed-record.ts stores it.
 
 import type { feedState, syncFeed } from "#/db/schema";
+import { NIGHT_EVERY_MINUTES } from "#/lib/cron-cadence";
 import type { SyncedChannel } from "./checks";
 import { STALE_AFTER_MINUTES } from "./health";
 
@@ -55,16 +56,18 @@ export const hasFeed = (channel: SyncedChannel, feed: Feed) =>
 	(FEEDS[channel] as readonly Feed[]).includes(feed);
 
 // Without a good read in this long, a feed is behind even if nothing failed:
-// a few of its passes missed. Returns run every 15 minutes, messages every 5,
-// the rest every four hours.
+// a few of its passes missed. Returns run every 15 minutes and messages
+// every 5 by day, both hourly overnight (src/lib/cron-cadence.ts); the rest
+// every four hours. Two missed night runs, plus a little, is behind.
+const NIGHT_BEHIND = 2 * NIGHT_EVERY_MINUTES + 10;
 export const STALE_AFTER: Record<Feed, number> = {
 	orders: STALE_AFTER_MINUTES,
 	listings: STALE_AFTER_MINUTES,
 	stock: STALE_AFTER_MINUTES,
-	returns: 50,
-	cases: 50,
-	disputes: 50,
-	messages: 30,
+	returns: NIGHT_BEHIND,
+	cases: NIGHT_BEHIND,
+	disputes: NIGHT_BEHIND,
+	messages: NIGHT_BEHIND,
 	charges: STALE_AFTER_MINUTES,
 	tracking: STALE_AFTER_MINUTES,
 };

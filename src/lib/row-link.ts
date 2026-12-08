@@ -25,7 +25,7 @@ function fromControl(e: MouseEvent | KeyboardEvent) {
 }
 
 // Table rows and tiles that open a page, behaving like links: the page's
-// data starts loading on hover, so it's usually there by the click, and
+// data starts loading as the click begins, and
 // ⌘-click or a middle click opens it in a new tab. One destination drives
 // both, so what's preloaded is always what's opened.
 //
@@ -74,13 +74,17 @@ export function useRowLink() {
 					e.preventDefault();
 					newTab();
 				},
-				onMouseEnter: () => preload(to),
-				onMouseLeave: () => clearTimeout(timer.current),
-				// A finger lifts about a tenth of a second after it lands.
+				// Loading starts as the button or finger goes down, about a tenth
+				// of a second before the click. Hover doesn't load: a pointer
+				// crossing a list opened every row's page (an order's is several
+				// whole-table reads) for the few that are clicked.
+				onMouseDown: (e: MouseEvent) => {
+					if (e.button === 0 && !fromControl(e)) load(to);
+				},
 				onTouchStart: () => load(to),
 			};
 		},
-		[router, preload, load],
+		[router, load],
 	);
 
 	return { link, preload, load };

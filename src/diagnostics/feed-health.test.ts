@@ -181,11 +181,12 @@ describe("catching up", () => {
 	});
 
 	test("freshness goes by where reading got to, not the attempt", () => {
-		// Attempted just now, but read only through two hours ago.
+		// Attempted just now, but read only through longer ago than returns
+		// may fall behind.
 		const record = nextRecord(null, now, {
 			kind: "read",
 			problems: [],
-			readThrough: minutesAgo(120),
+			readThrough: minutesAgo(STALE_AFTER.returns + 10),
 		});
 		expect(
 			feedStatus({

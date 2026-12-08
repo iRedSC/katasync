@@ -1,7 +1,8 @@
 import { timingSafeEqual } from "node:crypto";
 import { createFileRoute } from "@tanstack/react-router";
+import { lookBackMs } from "#/lib/cron-cadence";
 
-// Every five minutes (vercel.json), asks Microsoft 365 whether a supplier
+// Every five minutes by day and hourly overnight (vercel.json, src/lib/cron-cadence.ts), asks Microsoft 365 whether a supplier
 // emailed the purchasing inbox lately, and whether a marketplace emailed the
 // marketplaces one (src/inbox/market-mail.ts), each on its own so one
 // mailbox failing never stops the other. Only a yes wakes the database, to file
@@ -15,8 +16,6 @@ import { createFileRoute } from "@tanstack/react-router";
 // old emails' HTML to do after it.
 const AI_BUDGET_MS = 150_000;
 
-// Longer than the cron's interval, so a late run doesn't leave a gap.
-const LOOK_BACK_MS = 7 * 60 * 1000;
 const SWEEP_LOOK_BACK_MS = 3 * 86_400_000;
 
 function fromVercel(request: Request) {
@@ -38,17 +37,19 @@ export const Route = createFileRoute("/api/cron/inbox")({
 					});
 				if (!fromVercel(request))
 					return new Response("Not from Vercel Cron", { status: 401 });
-				const sweep = new URL(request.url).searchParams.has("sweep");
+				const url = new URL(request.url);
+				const sweep = url.searchParams.has("sweep");
+				const lookBack = sweep ? SWEEP_LOOK_BACK_MS : lookBackMs(url);
 				const db = async () => (await import("#/db/client")).getDb();
 				const [purchasing, marketplaces] = await Promise.all([
-					readPurchasing(sweep).catch((e: unknown) => ({
+					readPurchasing(sweep, lookBack).catch((e: unknown) => ({
 						error: e instanceof Error ? e.message : String(e),
 					})),
 					(async () => {
 						const { readMarketMail } = await import("#/inbox/market-mail");
 						const getDb = await db();
 						const mail = await readMarketMail({
-							since: new Date(Date.now() - LOOK_BACK_MS),
+							since: new Date(Date.now() - lookBack),
 							sweep,
 							db: () => getDb,
 						});
@@ -67,7 +68,7 @@ export const Route = createFileRoute("/api/cron/inbox")({
 	},
 });
 
-async function readPurchasing(sweep: boolean) {
+async function readPurchasing(sweep: boolean, lookBack: number) {
 	const started = Date.now();
 	const [{ INBOX_ENV, messagesSince }, { missingEnv }] = await Promise.all([
 		import("#/purchasing/inbox/graph"),
@@ -75,9 +76,7 @@ async function readPurchasing(sweep: boolean) {
 	]);
 	const missing = missingEnv(INBOX_ENV);
 	if (missing.length > 0) return { skipped: `set ${missing.join(", ")}` };
-	const messages = await messagesSince(
-		new Date(Date.now() - (sweep ? SWEEP_LOOK_BACK_MS : LOOK_BACK_MS)),
-	);
+	const messages = await messagesSince(new Date(Date.now() - lookBack));
 	if (messages.length === 0 && !sweep) return { quiet: true };
 	const [{ ingest, backfillHtml }, { refreshTracking }, { getDb }] =
 		await Promise.all([
