@@ -1,6 +1,7 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "tanstack-start",
+  "regions": ["cle1"],
   "buildCommand": "sh scripts/vercel-build.sh",
   "ignoreCommand": "sh scripts/vercel-ignore.sh",
   "crons": [
