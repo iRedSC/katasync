@@ -23,6 +23,7 @@ import {
 	resolvePeriod,
 	resolveRange,
 } from "#/orders/profit";
+import { profitLineDetail } from "#/orders/profit-line";
 import { updateProductDetails } from "#/products/details";
 
 const rangeKeys = Object.keys(RANGES) as RangeKey[];
@@ -89,6 +90,16 @@ export const getProfitItems = createServerFn({ method: "GET" })
 		if (!period) throw new Error(`Not a period: ${data.period}`);
 		const range = await resolvePeriod(db, period);
 		return { range, ...(await profitItems(db, range.start, range.end)) };
+	});
+
+// What stands behind one item sold: its order, the charges as reported, why
+// it was re-billed, and how its product has sold lately.
+export const getProfitLine = createServerFn({ method: "GET" })
+	.validator(type({ lineId: "number.integer > 0" }))
+	.handler(async ({ data }) => {
+		const detail = await profitLineDetail(getDb(), data.lineId);
+		if (!detail) throw new Error("That sale is gone");
+		return detail;
 	});
 
 // What carriers re-billed in the range, grouped by what was in the box and
