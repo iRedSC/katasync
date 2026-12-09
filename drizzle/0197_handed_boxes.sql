@@ -13,4 +13,5 @@ CREATE TABLE "handed_boxes" (
 );
 --> statement-breakpoint
 ALTER TABLE "handed_boxes" ADD CONSTRAINT "handed_boxes_package_id_packages_id_fk" FOREIGN KEY ("package_id") REFERENCES "public"."packages"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
-CREATE INDEX "handed_boxes_contents_idx" ON "handed_boxes" USING btree ("contents_key","created_at");
+CREATE INDEX "handed_boxes_contents_idx" ON "handed_boxes" USING btree ("contents_key","created_at");--> statement-breakpoint
+GRANT SELECT ON "handed_boxes" TO katasync_mcp;
