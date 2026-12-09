@@ -2001,6 +2001,40 @@ export const shipments = pgTable(
 	(t) => [index("shipments_dispatch_idx").on(t.dispatchId)],
 );
 
+// A box quick ship packed and weighed, then handed to a marketplace's own
+// label form (Amazon's Buy Shipping) instead of buying here. The label is
+// bought there, so no dispatch records the box; this does, so these
+// contents start from it next time as they would from a bought box. Quick
+// ship takes whichever is newer: this or the last dispatch that sets the
+// default (src/shipping/quick-ship.ts, lastBoxes).
+export const handedBoxes = pgTable(
+	"handed_boxes",
+	{
+		id: integer().primaryKey().generatedAlwaysAsIdentity(),
+		contentsKey: text().notNull(),
+		// A saved box deleted since leaves only its size: nothing was bought
+		// in it, so it's no reason to keep the box.
+		packageId: integer().references(() => packages.id, {
+			onDelete: "set null",
+		}),
+		lengthMm: integer().notNull(),
+		widthMm: integer().notNull(),
+		heightMm: integer().notNull(),
+		weightGrams: integer().notNull(),
+		hazmat: boolean().notNull(),
+		// As on dispatches: false for a one-off box while an older default stands.
+		setsDefault: boolean().notNull(),
+		createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+	},
+	(t) => [
+		index("handed_boxes_contents_idx").on(t.contentsKey, t.createdAt),
+		check(
+			"handed_boxes_positive",
+			sql`${t.lengthMm} > 0 and ${t.widthMm} > 0 and ${t.heightMm} > 0 and ${t.weightGrams} > 0`,
+		),
+	],
+);
+
 // A box's shipment row as known before its label is paid for: everything
 // but what the provider answers with.
 export type PreparedBox = Omit<

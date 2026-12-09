@@ -1,4 +1,8 @@
-import type { Dims } from "./types";
+import { toast } from "sonner";
+import { quickShipHanded } from "#/server/shipping";
+import type { ShipmentPlan } from "#/shipping/quick-ship";
+import { setsDefault } from "./packaging";
+import type { Box, Dims } from "./types";
 import { inches, lbOz } from "./units";
 
 // A packed box in the units Seller Central's Buy Shipping form takes, at
@@ -35,3 +39,25 @@ export const packageFormUrl = (
 	packed: Parameters<typeof formPackage>[0],
 ) =>
 	`${formUrl}#katasync=${encodeURIComponent(JSON.stringify(formPackage(packed)))}`;
+
+// Opens the marketplace's form with the packed box, and keeps the box as
+// these contents' box for next time, as buying here would. The form opens
+// first and at once: a window opened after an await is a blocked popup.
+export function handToForm(
+	formUrl: string,
+	plan: ShipmentPlan,
+	packed: { box: Box | null; dims: Dims; weightGrams: number; hazmat: boolean },
+	newDefault: boolean,
+) {
+	window.open(packageFormUrl(formUrl, packed), "_blank", "noreferrer");
+	quickShipHanded({
+		data: {
+			contentsKey: plan.contentsKey,
+			packageId: packed.box?.id ?? null,
+			...packed.dims,
+			weightGrams: packed.weightGrams,
+			hazmat: packed.hazmat,
+			setsDefault: setsDefault(plan, [packed], newDefault),
+		},
+	}).catch(() => toast.error("Box not kept for next time"));
+}

@@ -26,6 +26,7 @@ import {
 	combineRates,
 	extraCosts,
 	grown,
+	keepHandedBox,
 	orderForShipping,
 	pastRebills,
 	rankRates,
@@ -221,6 +222,23 @@ export const quickShipRates = createServerFn({ method: "POST" })
 			test,
 		};
 	});
+
+// A box handed to a marketplace's own label form (Amazon's Buy Shipping),
+// kept as these contents' box for next time.
+export const quickShipHanded = createServerFn({ method: "POST" })
+	.validator(
+		type({
+			contentsKey: "string > 0",
+			packageId: box.packageId,
+			lengthMm: box.lengthMm,
+			widthMm: box.widthMm,
+			heightMm: box.heightMm,
+			weightGrams: box.weightGrams,
+			hazmat: "boolean",
+			setsDefault: "boolean",
+		}),
+	)
+	.handler(async ({ data }) => keepHandedBox(getDb(), data));
 
 // Buys one label per box with the chosen service, as one dispatch for every
 // order in the box, then sends the tracking to each order's marketplace.

@@ -1380,6 +1380,13 @@
       "when": 1796241961711,
       "tag": "0196_product_merges",
       "breakpoints": true
+    },
+    {
+      "idx": 197,
+      "version": "7",
+      "when": 1796824573994,
+      "tag": "0197_handed_boxes",
+      "breakpoints": true
     }
   ]
 }
