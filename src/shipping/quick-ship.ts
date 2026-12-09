@@ -12,6 +12,7 @@ import {
 import type { Db } from "#/db/client";
 import {
 	dispatches,
+	handedBoxes,
 	orderLines,
 	orders,
 	packages,
@@ -33,7 +34,16 @@ import {
 	withPackable,
 } from "./live-open";
 import { choose, type Lowered, linesShipWhole } from "./packed";
-import type { Rate } from "./shippo";
+import type { ServiceHistory } from "./quick-ship/rates";
+
+export {
+	combineRates,
+	extraCosts,
+	grown,
+	rankRates,
+	type ServiceHistory,
+	surchargeJumps,
+} from "./quick-ship/rates";
 
 // Orders worth more than this get the insurance step even if no item asks
 // for it.
@@ -302,22 +312,48 @@ async function itemsLeft(db: Db, orderIds: number[]) {
 	return items;
 }
 
-// Every box of the latest dispatch with these contents that set the
-// default, first box first.
+// The boxes these contents last went out in that set the default, first
+// box first: the latest bought dispatch's, or the box last handed to a
+// marketplace's own label form (handedBoxes), whichever came later.
 async function lastBoxes(db: Db, key: string) {
-	const [latest] = await db
-		.select({ id: dispatches.id })
-		.from(dispatches)
-		// A purchase that stopped part way isn't a good example.
-		.where(
-			and(
-				eq(dispatches.contentsKey, key),
-				isNotNull(dispatches.boughtAt),
-				eq(dispatches.setsDefault, true),
-			),
-		)
-		.orderBy(desc(dispatches.createdAt), desc(dispatches.id))
-		.limit(1);
+	const [[latest], [handed]] = await Promise.all([
+		db
+			.select({ id: dispatches.id, at: dispatches.createdAt })
+			.from(dispatches)
+			// A purchase that stopped part way isn't a good example.
+			.where(
+				and(
+					eq(dispatches.contentsKey, key),
+					isNotNull(dispatches.boughtAt),
+					eq(dispatches.setsDefault, true),
+				),
+			)
+			.orderBy(desc(dispatches.createdAt), desc(dispatches.id))
+			.limit(1),
+		db
+			.select({
+				packageId: handedBoxes.packageId,
+				lengthMm: handedBoxes.lengthMm,
+				widthMm: handedBoxes.widthMm,
+				heightMm: handedBoxes.heightMm,
+				weightGrams: handedBoxes.weightGrams,
+				hazmat: handedBoxes.hazmat,
+				at: handedBoxes.createdAt,
+			})
+			.from(handedBoxes)
+			.where(
+				and(
+					eq(handedBoxes.contentsKey, key),
+					eq(handedBoxes.setsDefault, true),
+				),
+			)
+			.orderBy(desc(handedBoxes.createdAt), desc(handedBoxes.id))
+			.limit(1),
+	]);
+	if (handed && (!latest || handed.at > latest.at)) {
+		const { at, ...box } = handed;
+		return [box];
+	}
 	if (!latest) return null;
 	return db
 		.select({
@@ -333,120 +369,22 @@ async function lastBoxes(db: Db, key: string) {
 		.orderBy(asc(shipments.id));
 }
 
-// Turns each box's rates into one price per service: only services offered
-// for every box, costs added up, the slowest box's days. With one box this
-// is just that box's rates. Buying prices each box again (see buyDispatch),
-// so only the service is taken from here.
-// What an extra (insurance, a signature) adds to each service: its price
-// with the extra less its price without, keyed by carrier and service.
-// Services only offered one way have no entry.
-export function extraCosts(
-	withIt: Rate[],
-	without: Rate[],
-): Map<string, number> {
-	const keyOf = (r: Rate) => `${r.carrier}|${r.service}`;
-	const before = new Map(without.map((r) => [keyOf(r), r.cost]));
-	const costs = new Map<string, number>();
-	for (const r of withIt) {
-		const base = before.get(keyOf(r));
-		if (base !== undefined)
-			costs.set(keyOf(r), Math.round((r.cost - base) * 100) / 100);
-	}
-	return costs;
-}
-
-const MM_PER_INCH = 25.4;
-const GRAMS_PER_POUND = 453.59237;
-
-// A box an inch longer on its longest side and a pound heavier: priced next
-// to the real one, it shows whether the box sits just under a carrier's
-// line (a length, a weight, a size class) where the price jumps.
-export function grown<B extends BoxSize & { weightGrams: number }>(box: B): B {
-	const sides = [box.lengthMm, box.widthMm, box.heightMm];
-	const longest = sides.indexOf(Math.max(...sides));
-	sides[longest] += Math.round(MM_PER_INCH);
-	return {
-		...box,
-		lengthMm: sides[0],
-		widthMm: sides[1],
-		heightMm: sides[2],
-		weightGrams: box.weightGrams + Math.round(GRAMS_PER_POUND),
-	};
-}
-
-// A pound more usually adds a dollar or two; past both of these it's a
-// surcharge or a size class, not the usual step.
-const SURCHARGE_AT = 5;
-const SURCHARGE_SHARE = 0.2;
-
-// What growing the box (see grown) adds to each service, keyed by carrier
-// and service, only where that's a jump worth warning about.
-export function surchargeJumps(
-	rates: Rate[],
-	grownRates: Rate[],
-): Map<string, number> {
-	const now = new Map(rates.map((r) => [`${r.carrier}|${r.service}`, r.cost]));
-	const jumps = new Map<string, number>();
-	for (const [key, jump] of extraCosts(grownRates, rates)) {
-		const cost = now.get(key) ?? 0;
-		if (jump >= SURCHARGE_AT && jump >= cost * SURCHARGE_SHARE) {
-			jumps.set(key, jump);
-		}
-	}
-	return jumps;
-}
-
-export function combineRates(perBox: Rate[][]): Rate[] {
-	if (perBox.length === 0) return [];
-	const keyOf = (r: Rate) => `${r.carrier}|${r.service}`;
-	const quotes = new Map<string, Rate>();
-	for (const first of perBox[0]) {
-		const key = keyOf(first);
-		if (quotes.has(key)) continue;
-		const matches = perBox.map((rates) =>
-			rates
-				.filter((r) => keyOf(r) === key)
-				.sort((a, b) => a.cost - b.cost)
-				.at(0),
-		);
-		if (matches.some((m) => m === undefined)) continue;
-		const found = matches as Rate[];
-		const days = found.map((m) => m.days);
-		quotes.set(key, {
-			// One box: its own rate (TikTok buys by this service id).
-			id: found.map((m) => m.id).join("+"),
-			carrier: first.carrier,
-			service: first.service,
-			serviceName: first.serviceName,
-			cost: Math.round(found.reduce((sum, m) => sum + m.cost, 0) * 100) / 100,
-			days: days.some((d) => d === null)
-				? null
-				: Math.max(...(days as number[])),
-		});
-	}
-	return [...quotes.values()];
-}
-
-export type ServiceHistory = {
-	service: string;
-	sameContents: number;
-	samePackage: number;
-};
-
-// Most likely first: the service these exact contents shipped with before,
-// then what this box usually ships with, then cheapest.
-export function rankRates<R extends { service: string; cost: number }>(
-	rates: R[],
-	history: ServiceHistory[],
-): R[] {
-	const score = new Map(
-		history.map((h) => [h.service, h.sameContents * 10 + h.samePackage]),
-	);
-	return [...rates].sort(
-		(a, b) =>
-			(score.get(b.service) ?? 0) - (score.get(a.service) ?? 0) ||
-			a.cost - b.cost,
-	);
+// Keeps a box handed to a marketplace's own label form, so these contents
+// start from it next time (see lastBoxes).
+export async function keepHandedBox(
+	db: Db,
+	box: {
+		contentsKey: string;
+		packageId: number | null;
+		lengthMm: number;
+		widthMm: number;
+		heightMm: number;
+		weightGrams: number;
+		hazmat: boolean;
+		setsDefault: boolean;
+	},
+) {
+	await db.insert(handedBoxes).values(box);
 }
 
 // A box as sized for a label: a saved box, or just its measurements.

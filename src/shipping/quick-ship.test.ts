@@ -10,19 +10,14 @@ import { contentsKey } from "./contents";
 import { addressKey, companionsOf, whyNotTogether } from "./dispatch";
 import { assignOrderPins } from "./pins";
 import {
-	combineRates,
-	extraCosts,
-	grown,
+	keepHandedBox,
 	lastPackedFor,
 	needsInsurance,
 	orderForShipping,
-	rankRates,
 	rebillsByCarrier,
 	shipmentPlan,
 	signatureRequired,
-	surchargeJumps,
 } from "./quick-ship";
-import type { Rate } from "./shippo";
 
 describe("contentsKey", () => {
 	test("merges repeated SKUs and ignores order and case", () => {
@@ -147,28 +142,6 @@ describe("externalFulfillment", () => {
 	});
 });
 
-describe("rankRates", () => {
-	const rate = (service: string, cost: number): Rate => ({
-		id: service,
-		carrier: "USPS",
-		service,
-		serviceName: service,
-		cost,
-		days: 2,
-	});
-
-	test("same contents beat same box, which beats cheapest", () => {
-		const ranked = rankRates(
-			[rate("cheap", 5), rate("box", 9), rate("contents", 12)],
-			[
-				{ service: "box", sameContents: 0, samePackage: 4 },
-				{ service: "contents", sameContents: 1, samePackage: 0 },
-			],
-		);
-		expect(ranked.map((r) => r.service)).toEqual(["contents", "box", "cheap"]);
-	});
-});
-
 describe("rebillsByCarrier", () => {
 	const box = (
 		l: number,
@@ -215,36 +188,6 @@ describe("rebillsByCarrier", () => {
 			past,
 		);
 		expect(found.get("ups")?.length).toBe(2);
-	});
-});
-
-describe("near a surcharge", () => {
-	test("grows the longest side by an inch and adds a pound", () => {
-		const box = { packageId: 3, lengthMm: 300, widthMm: 1219, heightMm: 100 };
-		expect(grown({ ...box, weightGrams: 2000 })).toEqual({
-			packageId: 3,
-			lengthMm: 300,
-			widthMm: 1244,
-			heightMm: 100,
-			weightGrams: 2454,
-		});
-	});
-
-	test("warns on a jump, not on the usual step up", () => {
-		const rate = (service: string, cost: number): Rate => ({
-			id: service,
-			carrier: "UPS",
-			service,
-			serviceName: service,
-			cost,
-			days: 3,
-		});
-		const jumps = surchargeJumps(
-			[rate("ground", 20), rate("air", 60), rate("cheap", 8)],
-			[rate("ground", 34.25), rate("air", 66), rate("cheap", 9.5)],
-		);
-		// air's $6 is under a fifth of its price; cheap's is under $5.
-		expect([...jumps]).toEqual([["UPS|ground", 14.25]]);
 	});
 });
 
@@ -447,6 +390,46 @@ describe("with a database", () => {
 		expect(invoice.get(plan.contentsKey)?.weightGrams).toBe(500);
 	});
 
+	test("a box handed to Amazon's form is the default until a newer one", async () => {
+		const order = await addOrder("#1");
+		await addLine(order, null);
+		const { contentsKey } = await shipmentPlan(db, [order], [], syncedOpen(db));
+		const hand = (weightGrams: number, at: string, setsDefault = true) =>
+			keepHandedBox(db, {
+				contentsKey,
+				packageId: null,
+				lengthMm: 200,
+				widthMm: 150,
+				heightMm: 100,
+				weightGrams,
+				hazmat: false,
+				setsDefault,
+			}).then(() =>
+				db
+					.update(schema.handedBoxes)
+					.set({ createdAt: new Date(at) })
+					.where(eq(schema.handedBoxes.weightGrams, weightGrams)),
+			);
+		const lastWeights = async () =>
+			(await shipmentPlan(db, [order], [], syncedOpen(db))).last?.map(
+				(b) => b.weightGrams,
+			);
+
+		await hand(600, "2026-10-01T00:00:00Z");
+		expect(await lastWeights()).toEqual([600]);
+
+		await addDispatch(db, {
+			orderIds: [await addOrder("#2")],
+			createdAt: new Date("2026-10-05T00:00:00Z"),
+			boxes: [{ weightGrams: 800 }],
+		});
+		expect(await lastWeights()).toEqual([800]);
+
+		await hand(700, "2026-10-09T00:00:00Z");
+		await hand(999, "2026-10-10T00:00:00Z", false);
+		expect(await lastWeights()).toEqual([700]);
+	});
+
 	const address = {
 		shipAddress1: "12 Oak St.",
 		shipCity: "Erie",
@@ -589,47 +572,5 @@ describe("addressKey and whyNotTogether", () => {
 		expect(whyNotTogether([order(1, { shipCountry: "CA" })], [])).toContain(
 			"Shopify",
 		);
-	});
-});
-
-describe("combineRates", () => {
-	const rate = (id: string, service: string, cost: number, days = 3): Rate => ({
-		id,
-		carrier: "USPS",
-		service,
-		serviceName: `USPS ${service}`,
-		cost,
-		days,
-	});
-
-	test("an extra's cost is each service's price with it less without", () => {
-		const costs = extraCosts(
-			[rate("a", "ground", 9.35), rate("b", "priority", 12)],
-			[rate("c", "ground", 7.1), rate("d", "express", 30)],
-		);
-		expect([...costs]).toEqual([["USPS|ground", 2.25]]);
-	});
-
-	test("one box is just its rates", () => {
-		expect(combineRates([[rate("a", "ground", 7)]])).toEqual([
-			rate("a", "ground", 7),
-		]);
-	});
-
-	test("adds up each service across boxes, keeping only shared ones", () => {
-		const quotes = combineRates([
-			[rate("a1", "ground", 7.1, 3), rate("a2", "priority", 10)],
-			[rate("b1", "ground", 8.2, 5)],
-		]);
-		expect(quotes).toEqual([
-			{
-				id: "a1+b1",
-				carrier: "USPS",
-				service: "ground",
-				serviceName: "USPS ground",
-				cost: 15.3,
-				days: 5,
-			},
-		]);
 	});
 });

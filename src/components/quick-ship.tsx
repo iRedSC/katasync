@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { packageFormUrl } from "#/components/quick-ship/amazon-form";
+import { handToForm } from "#/components/quick-ship/amazon-form";
 import { buyRequest } from "#/components/quick-ship/buy-request";
 import { MAX_BOXES } from "#/components/quick-ship/constants";
 import { dialogKeys } from "#/components/quick-ship/dialog-keys";
@@ -294,10 +294,11 @@ export function QuickShip() {
 		if (!plan) return;
 		if (formUrl) {
 			if (!dims) return;
-			window.open(
-				packageFormUrl(formUrl, { dims, weightGrams: grams, hazmat }),
-				"_blank",
-				"noreferrer",
+			handToForm(
+				formUrl,
+				plan,
+				{ box, dims, weightGrams: grams, hazmat },
+				newDefault,
 			);
 			return setOpen(false);
 		}
@@ -488,9 +489,8 @@ export function QuickShip() {
 									hazmat={hazmat}
 									onHazmat={toggleHazmat}
 									defaultBox={plan?.last?.[packed.length] ?? null}
-									// Nothing to replace when these contents never shipped, and
-									// nothing kept when the label is bought elsewhere.
-									newDefault={plan?.last && !formUrl ? newDefault : null}
+									// Nothing to replace when these contents never shipped.
+									newDefault={plan?.last ? newDefault : null}
 									onNewDefault={toggleNewDefault}
 									// Through the ref: saving a custom box finishes later, and
 									// must reach the current choosePackage, not this render's,
